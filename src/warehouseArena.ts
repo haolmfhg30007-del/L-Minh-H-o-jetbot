@@ -12,7 +12,8 @@ export interface WarehouseArenaHandles {
     width: number,
     height: number,
     depth: number,
-    castShadow: boolean
+    castShadow: boolean,
+    customColor?: number
   ) => THREE.Group;
   dispose: () => void;
 }
@@ -62,57 +63,57 @@ function createConcreteTextures(anisotropy: number, repeat: number) {
   const [cCanvas, cCtx] = makeCanvas(size, size);
   const [bCanvas, bCtx] = makeCanvas(size, size);
 
-  // Base warm-cool troweled industrial concrete
-  cCtx.fillStyle = '#5e6267';
+  // Bright clean robotics proving-ground epoxy concrete
+  cCtx.fillStyle = '#e6eaf0';
   cCtx.fillRect(0, 0, size, size);
   bCtx.fillStyle = '#808080';
   bCtx.fillRect(0, 0, size, size);
 
-  // Broad mottled trowel variation
+  // Subtle bright slab mottling
   for (let i = 0; i < 65; i++) {
     const x = rand() * size;
     const y = rand() * size;
     const r = 30 + rand() * 85;
-    const shade = Math.floor(82 + rand() * 28);
+    const shade = Math.floor(218 + rand() * 24);
     const g = cCtx.createRadialGradient(x, y, 2, x, y, r);
-    g.addColorStop(0, `rgba(${shade}, ${shade + 2}, ${shade + 4}, 0.16)`);
-    g.addColorStop(1, 'rgba(90,94,99,0)');
+    g.addColorStop(0, `rgba(${shade}, ${shade + 2}, ${shade + 4}, 0.18)`);
+    g.addColorStop(1, 'rgba(230,234,240,0)');
     cCtx.fillStyle = g;
     cCtx.fillRect(x - r, y - r, r * 2, r * 2);
   }
 
-  // Fine mineral aggregate & surface pores
-  for (let i = 0; i < 5200; i++) {
+  // Fine mineral aggregate & surface micro-texture
+  for (let i = 0; i < 4200; i++) {
     const x = Math.floor(rand() * size);
     const y = Math.floor(rand() * size);
-    const v = Math.floor(74 + rand() * 44);
+    const v = Math.floor(196 + rand() * 44);
     const sz = rand() > 0.85 ? 2 : 1;
-    cCtx.fillStyle = `rgba(${v},${v + 1},${v + 2},0.32)`;
+    cCtx.fillStyle = `rgba(${v},${v + 1},${v + 3},0.28)`;
     cCtx.fillRect(x, y, sz, sz);
-    const bv = Math.floor(96 + rand() * 64);
+    const bv = Math.floor(108 + rand() * 40);
     bCtx.fillStyle = `rgb(${bv},${bv},${bv})`;
     bCtx.fillRect(x, y, sz, sz);
   }
 
-  // Subtle scuff marks & light scratches
-  for (let i = 0; i < 36; i++) {
+  // Subtle light-gray tire tracks
+  for (let i = 0; i < 24; i++) {
     const x1 = rand() * size;
     const y1 = rand() * size;
-    const len = 18 + rand() * 68;
+    const len = 18 + rand() * 58;
     const ang = rand() * Math.PI * 2;
-    cCtx.strokeStyle = rand() > 0.5 ? 'rgba(42,45,49,0.20)' : 'rgba(138,142,146,0.16)';
-    cCtx.lineWidth = 0.8 + rand() * 1.4;
+    cCtx.strokeStyle = rand() > 0.5 ? 'rgba(148,163,184,0.18)' : 'rgba(255,255,255,0.28)';
+    cCtx.lineWidth = 0.8 + rand() * 1.2;
     cCtx.beginPath();
     cCtx.moveTo(x1, y1);
     cCtx.lineTo(x1 + Math.cos(ang) * len, y1 + Math.sin(ang) * len);
     cCtx.stroke();
   }
 
-  // Concrete slab expansion joints (2x2 tiles per texture)
-  cCtx.strokeStyle = 'rgba(34, 37, 41, 0.62)';
-  cCtx.lineWidth = 3;
-  bCtx.strokeStyle = '#323232';
-  bCtx.lineWidth = 4;
+  // Crisp light architectural expansion joints
+  cCtx.strokeStyle = 'rgba(148, 163, 184, 0.42)';
+  cCtx.lineWidth = 2.5;
+  bCtx.strokeStyle = '#555555';
+  bCtx.lineWidth = 3;
   for (const pos of [0, size / 2]) {
     cCtx.beginPath();
     cCtx.moveTo(pos, 0);
@@ -381,15 +382,17 @@ function createArenaGridOverlay(arenaSize: number): THREE.LineSegments {
   for (let v = -half; v <= half + 1e-4; v += minorStep) {
     const isCenter = Math.abs(v) < 0.01;
     const isMajor = Math.abs(Math.round(v / majorStep) * majorStep - v) < 0.01;
-    const c = isCenter ? 0.22 : isMajor ? 0.16 : 0.11;
+    const r = isCenter ? 0.92 : isMajor ? 0.55 : 0.64;
+    const g = isCenter ? 0.70 : isMajor ? 0.58 : 0.67;
+    const b = isCenter ? 0.03 : isMajor ? 0.62 : 0.71;
 
     // Line along Z
     positions.push(v, 0, -half, v, 0, half);
-    colors.push(c, c + 0.01, c + 0.02, c, c + 0.01, c + 0.02);
+    colors.push(r, g, b, r, g, b);
 
     // Line along X
     positions.push(-half, 0, v, half, 0, v);
-    colors.push(c, c + 0.01, c + 0.02, c, c + 0.01, c + 0.02);
+    colors.push(r, g, b, r, g, b);
   }
 
   const geo = new THREE.BufferGeometry();
@@ -399,7 +402,7 @@ function createArenaGridOverlay(arenaSize: number): THREE.LineSegments {
   const mat = new THREE.LineBasicMaterial({
     vertexColors: true,
     transparent: true,
-    opacity: 0.42,
+    opacity: 0.45,
     depthWrite: false,
   });
 
@@ -446,11 +449,11 @@ export function buildWarehouseArena(
   trackTex(outerConcreteTex.map);
   trackTex(outerConcreteTex.bumpMap);
 
-  const steelBeamTex = createBrushedSteelTextures(maxAnisotropy, '#6d737b', 0.14);
+  const steelBeamTex = createBrushedSteelTextures(maxAnisotropy, '#e2e8f0', 0.1);
   trackTex(steelBeamTex.map);
   trackTex(steelBeamTex.bumpMap);
 
-  const gunmetalTex = createBrushedSteelTextures(maxAnisotropy, '#282d35', 0.18);
+  const gunmetalTex = createBrushedSteelTextures(maxAnisotropy, '#334155', 0.14);
   trackTex(gunmetalTex.map);
   trackTex(gunmetalTex.bumpMap);
 
@@ -486,10 +489,10 @@ export function buildWarehouseArena(
     new THREE.MeshStandardMaterial({
       map: outerConcreteTex.map,
       bumpMap: outerConcreteTex.bumpMap,
-      bumpScale: 0.02,
-      color: 0xbac0c8,
-      roughness: 0.92,
-      metalness: 0.03,
+      bumpScale: 0.012,
+      color: 0xdbe2ea,
+      roughness: 0.85,
+      metalness: 0.02,
     })
   );
 
@@ -497,42 +500,42 @@ export function buildWarehouseArena(
     new THREE.MeshStandardMaterial({
       map: steelBeamTex.map,
       bumpMap: steelBeamTex.bumpMap,
-      bumpScale: 0.014,
-      roughness: 0.48,
-      metalness: 0.68,
+      bumpScale: 0.008,
+      color: 0xf8fafc,
+      roughness: 0.42,
+      metalness: 0.35,
     })
   );
 
   const darkSteelMat = trackMat(
     new THREE.MeshStandardMaterial({
-      color: 0x3b4048,
-      roughness: 0.56,
-      metalness: 0.62,
+      color: 0xfacc15,
+      roughness: 0.38,
+      metalness: 0.18,
     })
   );
 
   const boltSteelMat = trackMat(
     new THREE.MeshStandardMaterial({
-      color: 0x9aa3ae,
+      color: 0x64748b,
       roughness: 0.36,
-      metalness: 0.82,
+      metalness: 0.72,
     })
   );
 
   const warehouseWallMat = trackMat(
     new THREE.MeshStandardMaterial({
-      map: outerConcreteTex.map,
-      color: 0x9ca2aa,
-      roughness: 0.94,
+      color: 0xf1f5f9,
+      roughness: 0.82,
       metalness: 0.02,
     })
   );
 
   const warehouseColumnMat = trackMat(
     new THREE.MeshStandardMaterial({
-      color: 0x2e343c,
-      roughness: 0.58,
-      metalness: 0.55,
+      color: 0xe2e8f0,
+      roughness: 0.48,
+      metalness: 0.25,
     })
   );
 
@@ -642,6 +645,37 @@ export function buildWarehouseArena(
   trackGeo(gridOverlay.geometry);
   trackMat(gridOverlay.material as THREE.Material);
   envGroup.add(gridOverlay);
+
+  // Painted yellow test-track loop markings & center start ring on the bright proving ground
+  const trackLineMat = trackMat(
+    new THREE.MeshBasicMaterial({
+      color: 0xeab308,
+      transparent: true,
+      opacity: 0.72,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    })
+  );
+  const loopHalf = arenaInnerSize * 0.34;
+  const lineW = 0.22;
+  for (const [lx, lz, lw, ld] of [
+    [0, loopHalf, loopHalf * 2 + lineW, lineW],
+    [0, -loopHalf, loopHalf * 2 + lineW, lineW],
+    [loopHalf, 0, lineW, loopHalf * 2 + lineW],
+    [-loopHalf, 0, lineW, loopHalf * 2 + lineW],
+  ] as const) {
+    const strip = new THREE.Mesh(unitPlaneGeo, trackLineMat);
+    strip.scale.set(lw, 1, ld);
+    strip.position.set(lx, 0.006, lz);
+    envGroup.add(strip);
+  }
+  const startRing = new THREE.Mesh(
+    trackGeo(new THREE.RingGeometry(1.05, 1.24, 48).rotateX(-Math.PI / 2)),
+    trackLineMat
+  );
+  startRing.position.y = 0.007;
+  envGroup.add(startRing);
 
   // 3. Steel I-Beam / U-Channel Arena Perimeter Walls + Bolted Corner Gussets
   const wallMeshes: THREE.Object3D[] = [];
@@ -1115,15 +1149,28 @@ export function buildWarehouseArena(
     width: number,
     height: number,
     depth: number,
-    castShadow: boolean
+    castShadow: boolean,
+    customColor?: number
   ): THREE.Group => {
+    let group: THREE.Group;
     if (kind === 'pallet') {
-      return createPalletObstacle(width, height, depth, castShadow);
+      group = createPalletObstacle(width, height, depth, castShadow);
+    } else if (kind === 'barrier') {
+      group = createBarrierObstacle(width, height, depth, castShadow);
+    } else {
+      group = createSteelCaseObstacle(width, height, depth, castShadow);
     }
-    if (kind === 'barrier') {
-      return createBarrierObstacle(width, height, depth, castShadow);
+    if (customColor !== undefined) {
+      const tint = new THREE.Color(customColor);
+      group.traverse((child) => {
+        if (child instanceof THREE.Mesh && child.material instanceof THREE.MeshStandardMaterial) {
+          const mat = child.material.clone();
+          mat.color.copy(tint);
+          child.material = mat;
+        }
+      });
     }
-    return createSteelCaseObstacle(width, height, depth, castShadow);
+    return group;
   };
 
   const dispose = () => {

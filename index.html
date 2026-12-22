@@ -18,7 +18,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600;700&family=IBM+Plex+Mono:wght@400;500;600&family=Manrope:wght@400;500;600;700&display=swap"
       rel="stylesheet"
     />
     <link rel="stylesheet" href="/src/index.css" />
@@ -35,26 +35,13 @@
       <div class="quad-pane br"><span class="quad-label">CAM 4: ROVER CHASE VIEW</span></div>
     </div>
 
-    <!-- 3D Hotspot Overlay Labels Container (Projected from 3D coordinates) -->
-    <div id="hotspots-layer" aria-label="Điểm đánh dấu linh kiện 3D"></div>
+    <!-- 3D Hotspot Overlay Labels Container (Hidden — replaced by hover highlight glow) -->
+    <div id="hotspots-layer" class="hidden" aria-hidden="true"></div>
+    <!-- Floating Part Hover Tooltip (Showroom hover highlight) -->
+    <div id="part-hover-tooltip" class="part-hover-tooltip hidden" aria-live="polite"></div>
 
-    <!-- Docked 52px Engineering App-Shell Header -->
+    <!-- Docked Engineering App-Shell Header -->
     <header id="top-nav-bar">
-      <div class="brand-cluster">
-        <div class="nvidia-badge" aria-hidden="true">
-          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M12 2L2 7l10 5 10-5-10-5z" />
-            <path d="M2 17l10 5 10-5" />
-            <path d="M2 12l10 5 10-5" />
-          </svg>
-        </div>
-        <div class="brand-text-row">
-          <span class="brand-title">JetBot <span class="brand-accent">ROS</span> Studio</span>
-          <span class="brand-sep" aria-hidden="true"></span>
-          <span class="student-author-badge" id="student-author-name">Nguyễn Ngọc Kim Ngân · 11A</span>
-        </div>
-      </div>
-
       <nav class="mode-tabs" aria-label="Chế độ chức năng">
         <button type="button" class="mode-tab active" data-mode-btn="showroom">
           <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -81,12 +68,6 @@
           </svg>
           <span>Lái thử &amp; Lidar</span>
         </button>
-        <button type="button" class="mode-tab" data-mode-btn="telemetry">
-          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" />
-          </svg>
-          <span>Telemetry &amp; Mạch</span>
-        </button>
         <button type="button" class="mode-tab" data-mode-btn="apriltag">
           <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <rect x="3" y="3" width="7" height="7" rx="1" />
@@ -98,28 +79,22 @@
         </button>
       </nav>
 
+      <div class="brand-cluster">
+        <div class="nvidia-badge" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 2L2 7l10 5 10-5-10-5z" />
+            <path d="M2 17l10 5 10-5" />
+            <path d="M2 12l10 5 10-5" />
+          </svg>
+        </div>
+        <div class="brand-text-row">
+          <span class="brand-title">JetBot <span class="brand-accent">ROS</span> Studio</span>
+          <span class="brand-sep" aria-hidden="true"></span>
+          <span class="student-author-badge" id="student-author-name">Lư Minh Hảo</span>
+        </div>
+      </div>
+
       <div class="header-actions">
-        <label class="action-btn file-upload-label" title="Tải mô hình CAD thực tế (.GLB/.GLTF) thay thế mô hình 3D hiện tại">
-          <input type="file" id="glb-file-input" accept=".glb,.gltf" class="sr-only" aria-label="Tải file 3D (.GLB/.GLTF)" />
-          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-            <polyline points="17 8 12 3 7 8" />
-            <line x1="12" y1="3" x2="12" y2="15" />
-          </svg>
-          <span>Nhập .GLB</span>
-        </label>
-        <button type="button" id="btn-reset-model" class="action-btn hidden" title="Khôi phục mô hình 3D gốc">
-          <span>Khôi phục 3D</span>
-        </button>
-        <button type="button" id="btn-photo-gallery" class="action-btn" aria-label="Xem bộ sưu tập 8 ảnh thực tế linh kiện">
-          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
-            <circle cx="8.5" cy="8.5" r="1.5" />
-            <polyline points="21 15 16 10 5 21" />
-          </svg>
-          <span>Ảnh thực tế</span>
-          <span class="count-pill">8</span>
-        </button>
         <button type="button" id="btn-toggle-full-hud" class="action-btn" title="Ẩn toàn bộ giao diện (Phím tắt H)" aria-label="Ẩn giao diện">
           <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94" />
@@ -142,24 +117,41 @@
       <kbd class="kbd-hint" aria-hidden="true">H</kbd>
     </button>
 
-    <!-- Mode 1 Left CAD Scene Outliner: Shows all 8 components cleanly without boxy borders -->
-    <aside id="component-explorer-panel" class="hud-panel" aria-label="Cấu tạo 8 cụm phần cứng">
+    <!-- Mode 1 Left CAD Scene Outliner: Shows 8 hardware components & integrated Real Photos -->
+    <aside id="component-explorer-panel" class="hud-panel" aria-label="Khám phá cấu tạo và ảnh thực tế">
       <div class="explorer-head">
         <div class="explorer-title-wrap">
           <div class="explorer-title-row">
-            <span class="explorer-title">Cấu tạo phần cứng</span>
-            <span class="count-pill">8 cụm</span>
+            <span class="explorer-title">Khám phá JetBot</span>
+            <span class="count-pill" id="explorer-count-pill">8 cụm</span>
           </div>
-          <span class="explorer-sub">Chọn linh kiện để xem cận cảnh &amp; thông số</span>
+          <span class="explorer-sub" id="explorer-subtitle">Chọn linh kiện để xem cận cảnh &amp; thông số</span>
         </div>
-        <button type="button" id="btn-explorer-collapse" class="icon-btn" aria-expanded="true" aria-controls="explorer-body" title="Thu gọn hoặc mở rộng danh mục" aria-label="Thu gọn danh mục linh kiện">
+        <button type="button" id="btn-explorer-collapse" class="icon-btn" aria-expanded="true" aria-controls="explorer-body" title="Thu gọn hoặc mở rộng bảng khám phá" aria-label="Thu gọn bảng khám phá">
           <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <polyline points="18 15 12 9 6 15" />
           </svg>
         </button>
       </div>
+      <div class="explorer-tabs" role="tablist" aria-label="Chế độ xem trong mục Khám phá">
+        <button type="button" role="tab" class="explorer-tab active" data-explorer-tab="parts" aria-selected="true" aria-controls="hotspot-buttons-container">
+          <span>Cấu tạo</span>
+          <span class="count-pill">8</span>
+        </button>
+        <button type="button" role="tab" class="explorer-tab" data-explorer-tab="photos" aria-selected="false" aria-controls="explorer-photos-container">
+          <span>Ảnh thực tế</span>
+          <span class="count-pill" id="explorer-photos-count">10</span>
+        </button>
+      </div>
       <div id="explorer-body" class="explorer-body">
-        <div class="component-explorer-list" id="hotspot-buttons-container" role="group" aria-label="Danh sách 8 linh kiện chính"></div>
+        <div class="component-explorer-list" id="hotspot-buttons-container" role="tabpanel" aria-label="Danh sách 8 linh kiện chính"></div>
+        <div class="explorer-photos-panel hidden" id="explorer-photos-container" role="tabpanel" aria-label="Bộ ảnh thực tế NVIDIA JetBot">
+          <div class="explorer-photos-toolbar">
+            <span class="explorer-photos-note">Chạm ảnh để xem lớn</span>
+            <button type="button" id="btn-open-gallery-modal" class="mini-ghost-btn">Xem tất cả</button>
+          </div>
+          <div class="explorer-photos-grid" id="explorer-photos-grid"></div>
+        </div>
       </div>
     </aside>
 
@@ -220,6 +212,26 @@
       <div class="at-fpv-box">
         <canvas id="apriltag-fpv-canvas" width="224" height="168"></canvas>
         <canvas id="apriltag-fpv-overlay" width="224" height="168"></canvas>
+      </div>
+      <div class="at-spec-box" aria-label="Tiêu chuẩn phòng thí nghiệm tỉ lệ 1:1">
+        <div class="at-spec-title">Chuẩn kiểm thử (Tỉ lệ 1:1 · 4.0×4.0m)</div>
+        <div class="at-spec-row">
+          <span class="at-hud-key">AprilTag</span>
+          <span class="at-hud-val mono" id="at-check-tag">0.80 m ± 0.10 m</span>
+        </div>
+        <div class="at-spec-row">
+          <span class="at-hud-key">LIDAR (0.40±0.10)</span>
+          <span class="at-hud-val mono ok" id="at-check-lidar">≤ 0.50 m dừng</span>
+        </div>
+        <div class="at-spec-note">Quét 0.06 · Tiến 0.20 (T3: 0.15) · Dừng tag 0.40m (T3: 0.30m) · 4 tag · 0 va chạm · 0 vạch đỏ</div>
+      </div>
+      <div class="at-run-history" aria-label="Nhật ký 3 lượt chạy">
+        <div class="at-spec-title">Nhật ký 3 lượt chạy</div>
+        <div id="at-run-history-list" class="at-run-history-list">
+          <div class="at-run-item pending"><span>Lượt 1</span><span>Chưa chạy</span><strong>—</strong></div>
+          <div class="at-run-item pending"><span>Lượt 2</span><span>Chưa chạy</span><strong>—</strong></div>
+          <div class="at-run-item pending"><span>Lượt 3</span><span>Chưa chạy</span><strong>—</strong></div>
+        </div>
       </div>
       <div class="at-hud-foot" id="at-status-line">Kéo thả bảng Tag hoặc vật cản để kiểm thử</div>
     </aside>
@@ -314,8 +326,13 @@ repeat(4) {
           Cảm biến quét laser 2D 360 độ Slamtec RPLIDAR A1M8 truyền động bằng dây đai cao su tròn từ mô-tơ bước lệch tâm phía sau.
         </p>
 
-        <div class="specs-section-label">Thông số kỹ thuật</div>
+        <div class="specs-section-label" id="info-specs-label">Thông số kỹ thuật</div>
         <div class="specs-grid" id="info-specs-grid"></div>
+        <div class="info-photo-actions hidden" id="info-photo-actions">
+          <button type="button" id="btn-info-photo-prev" class="ctrl-pill">◀ Ảnh trước</button>
+          <button type="button" id="btn-info-photo-zoom" class="ctrl-pill primary">Phóng to</button>
+          <button type="button" id="btn-info-photo-next" class="ctrl-pill">Ảnh tiếp ▶</button>
+        </div>
       </div>
     </aside>
 
@@ -361,169 +378,61 @@ repeat(4) {
           </div>
         </div>
 
-        <div class="abxy-cluster" role="group" aria-label="Cụm nút chức năng A B X Y">
-          <button type="button" class="abxy-btn btn-y" data-gp-action="y" title="Y: Thêm chướng ngại vật mới" aria-label="Nút Y Thêm vật cản">Y</button>
-          <button type="button" class="abxy-btn btn-x" data-gp-action="x" title="X: Bật / tắt tia quét RPLIDAR" aria-label="Nút X Bật tắt Lidar">X</button>
-          <button type="button" class="abxy-btn btn-b" data-gp-action="b" title="B: Phanh khẩn cấp" aria-label="Nút B Phanh khẩn cấp">B</button>
-          <button type="button" class="abxy-btn btn-a" data-gp-action="a" title="A: Bật / tắt tự hành tránh vật cản" aria-label="Nút A Tự hành tránh vật cản">A</button>
+        <div class="abxy-cluster" role="group" aria-label="Cụm nút điều khiển W D S A">
+          <button type="button" class="abxy-btn btn-y" data-drive-dir="forward" title="W: Tiến lên" aria-label="Nút W Tiến lên">W</button>
+          <button type="button" class="abxy-btn btn-x" data-drive-dir="left" title="A: Rẽ trái" aria-label="Nút A Rẽ trái">A</button>
+          <button type="button" class="abxy-btn btn-b" data-drive-dir="right" title="D: Rẽ phải" aria-label="Nút D Rẽ phải">D</button>
+          <button type="button" class="abxy-btn btn-a" data-drive-dir="backward" title="S: Lùi lại" aria-label="Nút S Lùi lại">S</button>
         </div>
       </div>
     </aside>
 
-    <!-- Mode 4 Full-Screen Telemetry & Hardware Architecture Dashboard -->
-    <section id="telemetry-dashboard" class="hidden" aria-label="Bảng Telemetry và Sơ đồ Đấu nối">
-      <div class="dash-header-bar">
-        <div class="dash-header-title-group">
-          <span class="dash-live-dot" aria-hidden="true"></span>
-          <div>
-            <h1 class="dash-heading">Giám sát Telemetry &amp; Kiến trúc phần cứng</h1>
-            <p class="dash-heading-sub">Thông số vận hành thời gian thực và sơ đồ kết nối nguồn / dữ liệu của NVIDIA JetBot ROS AI Kit</p>
+    <!-- Mode 3 Compact Obstacle Customizer Popover -->
+    <aside id="sim-obstacle-customizer" class="hud-panel hidden" aria-label="Tùy chỉnh chướng ngại vật">
+      <div class="obs-cust-head">
+        <span>Tùy chỉnh vật cản</span>
+        <button type="button" id="btn-close-obs-customizer" class="icon-btn" aria-label="Đóng bảng tùy chỉnh">×</button>
+      </div>
+      <div class="obs-cust-body">
+        <div class="obs-cust-status" id="obs-cust-target-label">Đang chọn: chưa chọn (áp dụng khi tạo mới)</div>
+        <div class="obs-cust-row">
+          <label for="obs-kind-select">Loại</label>
+          <select id="obs-kind-select" class="obs-select">
+            <option value="pallet">Pallet gỗ &amp; thùng</option>
+            <option value="barrier">Khối chắn an toàn</option>
+            <option value="steel_case">Thùng thiết bị</option>
+          </select>
+        </div>
+        <div class="obs-cust-row">
+          <label for="obs-width-slider">Rộng (<span id="obs-width-val">1.4</span>m)</label>
+          <input type="range" id="obs-width-slider" min="0.6" max="3.6" step="0.1" value="1.4" class="nvidia-slider" />
+        </div>
+        <div class="obs-cust-row">
+          <label for="obs-depth-slider">Dài (<span id="obs-depth-val">1.4</span>m)</label>
+          <input type="range" id="obs-depth-slider" min="0.6" max="3.6" step="0.1" value="1.4" class="nvidia-slider" />
+        </div>
+        <div class="obs-cust-row">
+          <label for="obs-height-slider">Cao (<span id="obs-height-val">1.4</span>m)</label>
+          <input type="range" id="obs-height-slider" min="0.6" max="2.4" step="0.1" value="1.4" class="nvidia-slider" />
+        </div>
+        <div class="obs-cust-row">
+          <span>Màu sắc</span>
+          <div class="obs-color-swatches" role="group" aria-label="Chọn màu vật cản">
+            <button type="button" class="obs-swatch-btn active" data-obs-color="default" title="Mặc định" style="background:linear-gradient(135deg,#cbd5e1,#facc15)"></button>
+            <button type="button" class="obs-swatch-btn" data-obs-color="0xfacc15" title="Vàng công nghiệp" style="background:#facc15"></button>
+            <button type="button" class="obs-swatch-btn" data-obs-color="0xef4444" title="Đỏ cảnh báo" style="background:#ef4444"></button>
+            <button type="button" class="obs-swatch-btn" data-obs-color="0x3b82f6" title="Xanh dương" style="background:#3b82f6"></button>
+            <button type="button" class="obs-swatch-btn" data-obs-color="0x334155" title="Xám đậm" style="background:#334155"></button>
+            <button type="button" class="obs-swatch-btn" data-obs-color="0xf8fafc" title="Trắng" style="background:#f8fafc;border:1px solid #94a3b8"></button>
           </div>
         </div>
-        <div class="dash-header-actions">
-          <button type="button" id="btn-tele-test-load" class="ctrl-pill primary">
-            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
-            </svg>
-            <span>Giả lập tải động cơ 80%</span>
-          </button>
-          <button type="button" id="btn-tele-View3d" class="ctrl-pill">
-            <span>Quay về mô hình 3D</span>
-          </button>
+        <div class="obs-cust-actions">
+          <button type="button" id="btn-obs-apply-new" class="ctrl-pill primary">+ Tạo theo cấu hình</button>
+          <button type="button" id="btn-obs-update-sel" class="ctrl-pill" disabled>Cập nhật đang chọn</button>
+          <button type="button" id="btn-obs-delete-sel" class="ctrl-pill" disabled>Xóa</button>
         </div>
       </div>
-
-      <div class="dash-top-row">
-        <!-- Card 1: 3S 18650 Battery Telemetry -->
-        <div class="telemetry-card">
-          <div class="t-card-head">
-            <span class="t-card-label">
-              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <rect x="2" y="7" width="18" height="10" rx="2" ry="2" />
-                <line x1="22" y1="11" x2="22" y2="13" />
-              </svg>
-              Nguồn pin 18650 (3S Li-Ion)
-            </span>
-            <span class="t-card-badge" id="tele-bat-pct">100%</span>
-          </div>
-          <div class="t-big-val">
-            <span id="tele-bat-volt">12.60</span> <small>V / 12.6V tối đa</small>
-          </div>
-          <div class="t-progress-bar">
-            <div id="tele-bat-bar" class="t-progress-fill" style="width: 100%"></div>
-          </div>
-          <div class="t-sub-row" id="tele-cells-text">
-            Cell 1: 4.20V · Cell 2: 4.20V · Cell 3: 4.20V | Dòng: 1.20A (15.1W)
-          </div>
-        </div>
-
-        <!-- Card 2: Dual DC Motor Encoder RPM -->
-        <div class="telemetry-card">
-          <div class="t-card-head">
-            <span class="t-card-label">
-              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <circle cx="12" cy="12" r="9" />
-                <path d="M12 12l4-3" />
-                <circle cx="12" cy="12" r="1.5" />
-              </svg>
-              Động cơ DC · Encoder AB
-            </span>
-            <span class="t-card-badge muted">Max 330 RPM</span>
-          </div>
-          <div class="rpm-dual-grid">
-            <div class="rpm-box">
-              <span class="rpm-label">Bánh trái (M1)</span>
-              <span class="rpm-val" id="tele-left-rpm">0 <small>RPM</small></span>
-            </div>
-            <div class="rpm-box">
-              <span class="rpm-label">Bánh phải (M2)</span>
-              <span class="rpm-val" id="tele-right-rpm">0 <small>RPM</small></span>
-            </div>
-          </div>
-          <div class="t-sub-row" id="tele-vel-text">
-            Vận tốc dài: 0.00 m/s · Góc lái: 0.00 rad/s · PID Closed-Loop
-          </div>
-        </div>
-
-        <!-- Card 3: RPLIDAR A1 & Jetson Nano Status -->
-        <div class="telemetry-card">
-          <div class="t-card-head">
-            <span class="t-card-label">
-              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <rect x="4" y="4" width="16" height="16" rx="2" />
-                <rect x="9" y="9" width="6" height="6" />
-                <path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3" />
-              </svg>
-              RPLIDAR A1 &amp; Jetson Nano
-            </span>
-            <span class="t-card-badge" id="tele-lidar-hz">8000 Hz</span>
-          </div>
-          <div class="rpm-dual-grid">
-            <div class="rpm-box">
-              <span class="rpm-label">Góc quét Lidar</span>
-              <span class="rpm-val" id="tele-lidar-angle">142°</span>
-            </div>
-            <div class="rpm-box">
-              <span class="rpm-label">Nhiệt độ GPU / CPU</span>
-              <span class="rpm-val" id="tele-cpu-temp">44.5°C</span>
-            </div>
-          </div>
-          <div class="t-sub-row" id="tele-gpu-text">
-            Tải GPU Maxwell (128-core): 42% · Quạt PWM: 2400 RPM
-          </div>
-        </div>
-
-        <!-- Card 4: Virtual Rear 0.91" OLED Screen -->
-        <div class="telemetry-card oled-preview-card">
-          <div class="t-card-head">
-            <span class="t-card-label">
-              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <rect x="2" y="5" width="20" height="14" rx="2" />
-                <line x1="6" y1="10" x2="14" y2="10" />
-                <line x1="6" y1="14" x2="18" y2="14" />
-              </svg>
-              OLED 0.91" phía đuôi xe
-            </span>
-            <button type="button" id="btn-toggle-power" class="mini-power-btn" aria-label="Gạt công tắc nguồn ON/OFF">
-              Công tắc: ON
-            </button>
-          </div>
-          <div class="virtual-oled-screen" id="virtual-oled-dom">
-            <div class="oled-line">IP: 192.168.1.108</div>
-            <div class="oled-line green">BAT: 12.60V (100%)</div>
-            <div class="oled-line cyan">ROS: SCANNING | 15.1W</div>
-          </div>
-          <div class="t-sub-row">Giao tiếp I2C (0x3C) · Độ phân giải 128×32 px</div>
-        </div>
-      </div>
-
-      <!-- Interactive Block & Orthogonal PCB-Trace Wiring Diagram -->
-      <div class="wiring-diagram-container">
-        <div class="wiring-header">
-          <div>
-            <h2 class="wiring-title">Sơ đồ khối cấp nguồn &amp; giao tiếp dữ liệu</h2>
-            <p class="wiring-sub">Nhấp chọn từng khối linh kiện để làm nổi bật đường mạch kết nối và xem giao thức chi tiết bên dưới.</p>
-          </div>
-          <div class="wiring-legend">
-            <span class="legend-item"><i class="dot-power"></i> Nguồn điện (12.6V / 5V)</span>
-            <span class="legend-item"><i class="dot-data"></i> Dữ liệu (CSI-2 / UART / I2C / PWM)</span>
-            <span class="legend-item"><i class="dot-rf"></i> Không dây (Wi-Fi MIMO / 2.4GHz)</span>
-          </div>
-        </div>
-
-        <div class="wiring-stage" id="wiring-stage">
-          <svg id="wiring-svg" viewBox="0 0 1000 360" preserveAspectRatio="none"></svg>
-          <div id="wiring-nodes-layer"></div>
-        </div>
-
-        <div class="wiring-inspector" id="wiring-inspector">
-          <span class="inspector-prefix">Đang chọn</span>
-          <span class="inspector-badge" id="wiring-sel-bus">USB 3.0 / MIPI CSI-2 / I2C / GPIO 40-pin</span>
-          <strong id="wiring-sel-title">NVIDIA Jetson Nano 4GB:</strong>
-          <span id="wiring-sel-desc">Xử lý trung tâm các thuật toán ROS SLAM, mạng nơ-ron sâu TensorRT, OpenCV và giao tiếp không dây.</span>
-        </div>
-      </div>
-    </section>
+    </aside>
 
     <!-- Single Integrated Floating Command Dock (Collapse button lives INSIDE the unified pill) -->
     <div id="bottom-dock-wrapper">
@@ -542,6 +451,9 @@ repeat(4) {
                 </button>
                 <button type="button" id="btn-reset-camera" class="ctrl-pill">
                   Góc toàn cảnh
+                </button>
+                <button type="button" id="btn-dock-real-photos" class="ctrl-pill" aria-pressed="false">
+                  Ảnh thực tế (10)
                 </button>
               </div>
             </div>
@@ -577,9 +489,10 @@ repeat(4) {
                 <div class="step-wizard-head">
                   <span class="dock-section-title" id="assembly-step-indicator">Quy trình lắp ráp · Bước 7 / 7 (Hoàn tất)</span>
                   <div class="step-nav-btns">
+                    <button type="button" id="btn-assembly-auto-play" class="ctrl-pill primary" aria-pressed="false" title="Tự động trình chiếu lắp ráp từ bước 1 đến 7">▶ Lắp ráp tự động</button>
                     <button type="button" id="btn-assembly-step-info" class="ctrl-pill" aria-pressed="false" aria-controls="context-info-card" title="Mở hoặc đóng bảng hướng dẫn chi tiết cho bước hiện tại">Chi tiết bước</button>
-                    <button type="button" id="btn-step-prev" class="ctrl-pill" aria-label="Lùi bước lắp đặt">◀ Bước trước</button>
-                    <button type="button" id="btn-step-next" class="ctrl-pill primary" aria-label="Tiến bước lắp đặt">Bước tiếp ▶</button>
+                    <button type="button" id="btn-step-prev" class="ctrl-pill" aria-label="Lùi bước lắp đặt">◀ Trước</button>
+                    <button type="button" id="btn-step-next" class="ctrl-pill primary" aria-label="Tiến bước lắp đặt">Tiếp ▶</button>
                   </div>
                 </div>
                 <div class="step-dots-row" id="step-dots-container" role="group" aria-label="Chọn nhanh 7 bước lắp đặt"></div>
@@ -646,6 +559,12 @@ repeat(4) {
                     </button>
                   </div>
                 </div>
+                <button type="button" id="btn-toggle-guide-flags" class="ctrl-pill primary" aria-pressed="true" title="Bật hoặc tắt các cờ chỉ dẫn đường đi trong trường thử">
+                  Cờ chỉ dẫn: BẬT
+                </button>
+                <button type="button" id="btn-toggle-obs-customizer" class="ctrl-pill" aria-pressed="false" title="Mở bảng tùy chỉnh kích thước, loại và màu chướng ngại vật">
+                  Tùy chỉnh vật cản
+                </button>
                 <button type="button" id="btn-clear-obstacles" class="ctrl-pill">
                   Xóa vật cản
                 </button>
@@ -666,13 +585,21 @@ repeat(4) {
             </div>
           </div>
 
-          <!-- Mode 4 placeholder -->
-          <div id="dock-mode-telemetry" class="dock-section hidden"></div>
-
           <!-- Mode 5 Controls: AprilTag Maze Navigation Toolbar -->
           <div id="dock-mode-apriltag" class="dock-section hidden">
             <div class="sim-toolbar">
               <div class="sim-controls-left">
+                <div class="maze-theme-switcher" role="group" aria-label="Chọn giao diện mê cung">
+                  <button type="button" id="btn-maze-theme-lab" class="mini-pill active" data-maze-theme="lab" aria-pressed="true" title="Giao diện Phòng thí nghiệm">
+                    Phòng TN
+                  </button>
+                  <button type="button" id="btn-maze-theme-classroom" class="mini-pill" data-maze-theme="classroom" aria-pressed="false" title="Giao diện Lớp học">
+                    Lớp học
+                  </button>
+                  <button type="button" id="btn-maze-theme-bedroom" class="mini-pill" data-maze-theme="bedroom" aria-pressed="false" title="Giao diện Phòng ngủ">
+                    Phòng ngủ
+                  </button>
+                </div>
                 <button type="button" id="btn-maze-run-1" class="ctrl-pill primary">
                   ▶ Chạy 1 lượt
                 </button>
@@ -693,7 +620,7 @@ repeat(4) {
                 </button>
               </div>
               <div class="sim-readout" id="maze-dock-summary">
-                TAG 0→1→2→3 · Va chạm: 0 · Vạch đỏ: 0 · Kéo Tag/Vật cản · Q/E xoay Tag
+                Phòng TN · Đạt: 0/3 · Tag: 0/4 · Va chạm: 0 · Vạch đỏ: 0
               </div>
             </div>
           </div>

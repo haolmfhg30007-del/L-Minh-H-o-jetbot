@@ -459,6 +459,16 @@ export const WIRING_EDGES: WiringEdge[] = [
 
 export const REAL_PHOTO_GALLERY = [
   {
+    title: 'Góc chụp từ trên xuống (Top-Down)',
+    caption: 'Toàn cảnh mặt trên khung gầm xanh lá, cụm RPLIDAR A1 ở trung tâm, camera góc rộng IMX219 phía trước, 2 bánh xe và 2 ăng-ten Wi-Fi phía sau.',
+    src: '/assets/aistudio/jetbot_top_view.png',
+  },
+  {
+    title: 'Góc chụp từ bên hông (Side View)',
+    caption: 'Mặt bên hiển thị giá đỡ camera xanh lá kèm cáp dẹt CSI, cổng giao tiếp Jetson Nano (USB 3.0, HDMI, LAN), mâm bánh xanh dương ánh kim, 2 bánh đa hướng và ăng-ten kép.',
+    src: '/assets/aistudio/jetbot_side_view.png',
+  },
+  {
     title: 'Góc nhìn Studio 3/4 Trước - Trái',
     caption: 'Tổng thể NVIDIA JetBot ROS AI Kit với khung xanh lá, mâm xanh dương và RPLIDAR A1.',
     src: '/assets/aistudio/61H5_CUdilL._AC_UF1000_1000_QL80__43a561bc.jpg',

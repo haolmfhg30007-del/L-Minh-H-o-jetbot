@@ -3,7 +3,13 @@ import {
   createAprilTagTexture,
   createTagLabelTexture,
 } from './apriltagTextures';
-import { createIndustrialFloorTexture, createMazeVisuals } from './apriltagMazeVisuals';
+import { createLabMazeVisuals } from './apriltagLabVisuals';
+import {
+  createClassroomMazeVisuals,
+  createBedroomMazeVisuals,
+} from './apriltagRoomThemes';
+
+export type MazeTheme = 'lab' | 'classroom' | 'bedroom';
 
 /**
  * Physical room & maze constants (1 Three.js unit = 1.00 m exact).
@@ -80,6 +86,8 @@ export interface AprilTagMazeSceneHandles {
     z: number,
     robotRadius?: number
   ) => { x: number; z: number; collided: boolean };
+  setTheme: (theme: MazeTheme) => void;
+  getTheme: () => MazeTheme;
   dispose: () => void;
 }
 
@@ -140,47 +148,99 @@ export function buildAprilTagMazeScene(
   const tagBoards: AprilTagBoard[] = [];
   const redZones: RedZoneBox[] = [];
   const disposables: Array<{ dispose: () => void }> = [];
-  const visual = createMazeVisuals(root, disposables, maxAnisotropy, castShadows);
+  const labVisual = createLabMazeVisuals(root, disposables, maxAnisotropy, castShadows);
+  const classroomVisual = createClassroomMazeVisuals(root, disposables, maxAnisotropy, castShadows);
+  const bedroomVisual = createBedroomMazeVisuals(root, disposables, maxAnisotropy, castShadows);
+  let activeTheme: MazeTheme = 'lab';
+  const obstacleThemes: Array<{
+    obs: MazeObstacle;
+    labGroup: THREE.Group;
+    classGroup: THREE.Group;
+    bedGroup: THREE.Group;
+  }> = [];
 
-  // 1. Industrial Concrete Floor (4.00 m x 4.00 m)
-  const floorTex = createIndustrialFloorTexture(ROOM_SIZE_M / 0.5, maxAnisotropy);
-  disposables.push(floorTex);
+  // Shared lightweight contact shade & corner locator decals
+  const sharedPlane = new THREE.PlaneGeometry(1, 1);
+  const sharedBox = new THREE.BoxGeometry(1, 1, 1);
+  const shadeTex = (() => {
+    if (typeof document === 'undefined') {
+      const t = new THREE.DataTexture(new Uint8Array([0, 0, 0, 0]), 1, 1);
+      t.needsUpdate = true;
+      return t;
+    }
+    const c = document.createElement('canvas');
+    c.width = 128;
+    c.height = 128;
+    const ctx = c.getContext('2d')!;
+    const g = ctx.createRadialGradient(64, 64, 14, 64, 64, 64);
+    g.addColorStop(0, 'rgba(15,23,42,0.42)');
+    g.addColorStop(0.5, 'rgba(15,23,42,0.18)');
+    g.addColorStop(1, 'rgba(15,23,42,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 128, 128);
+    const t = new THREE.CanvasTexture(c);
+    t.colorSpace = THREE.SRGBColorSpace;
+    return t;
+  })();
+  const shadeMat = new THREE.MeshBasicMaterial({
+    map: shadeTex,
+    transparent: true,
+    depthWrite: false,
+  });
+  const cornerMat = new THREE.MeshBasicMaterial({ color: 0xeab308 });
+  disposables.push(sharedPlane, sharedBox, shadeTex, shadeMat, cornerMat);
+
+  const addContactShade = (parent: THREE.Object3D, y: number, w: number, d: number) => {
+    const decal = new THREE.Mesh(sharedPlane, shadeMat);
+    decal.position.set(0.01, y, -0.01);
+    decal.scale.set(w, d, 1);
+    decal.rotation.x = -Math.PI / 2;
+    parent.add(decal);
+  };
+  const addFloorCorners = (parent: THREE.Object3D, y: number, halfW: number, halfD: number) => {
+    const len = 0.032;
+    const wid = 0.008;
+    for (const sx of [-1, 1]) {
+      for (const sz of [-1, 1]) {
+        const a = new THREE.Mesh(sharedBox, cornerMat);
+        a.position.set(sx * (halfW - len / 2), y, sz * (halfD - wid / 2));
+        a.scale.set(len, 0.001, wid);
+        parent.add(a);
+        const b = new THREE.Mesh(sharedBox, cornerMat);
+        b.position.set(sx * (halfW - wid / 2), y, sz * (halfD - len / 2));
+        b.scale.set(wid, 0.001, len);
+        parent.add(b);
+      }
+    }
+  };
+
+  // 1. Floor (4.00 m x 4.00 m) — material swaps cleanly between Lab / Classroom / Bedroom
   const floorGeo = new THREE.PlaneGeometry(ROOM_SIZE_M, ROOM_SIZE_M).rotateX(
     -Math.PI / 2
   );
-  const floorMat = new THREE.MeshStandardMaterial({
-    map: floorTex,
-    color: 0xa9b5be,
-    roughness: 0.67,
-    metalness: 0.14,
-  });
-  disposables.push(floorGeo, floorMat);
-  const floorMesh = new THREE.Mesh(floorGeo, floorMat);
+  disposables.push(floorGeo);
+  const floorMesh = new THREE.Mesh(floorGeo, labVisual.floorMat);
   floorMesh.position.y = 0;
   floorMesh.receiveShadow = true;
   floorMesh.name = 'maze_floor';
   root.add(floorMesh);
 
-  // Subtle dark outer skirt outside the 4m x 4m room so the room sits solidly
+  // Subtle outer skirt outside the 4m x 4m room so the room sits solidly
   const skirtGeo = new THREE.PlaneGeometry(18, 18).rotateX(-Math.PI / 2);
-  const skirtMat = new THREE.MeshStandardMaterial({
-    color: 0x63707c,
-    map: floorTex,
-    roughness: 0.83,
-    metalness: 0.05,
-  });
-  disposables.push(skirtGeo, skirtMat);
-  const skirtMesh = new THREE.Mesh(skirtGeo, skirtMat);
+  disposables.push(skirtGeo);
+  const skirtMesh = new THREE.Mesh(skirtGeo, labVisual.skirtMat);
   skirtMesh.position.y = -0.008;
   root.add(skirtMesh);
-  visual.addServiceApron(ROOM_SIZE_M, WALL_THICKNESS_M);
+  labVisual.addPerimeterSurround(ROOM_SIZE_M, WALL_THICKNESS_M);
+  classroomVisual.addSurround(ROOM_SIZE_M, WALL_THICKNESS_M);
+  bedroomVisual.addSurround(ROOM_SIZE_M, WALL_THICKNESS_M);
 
-  // Start pad subtle floor marking (clean realistic gray/white taped square at START)
+  // Start pad subtle floor marking
   const startMarkGeo = new THREE.RingGeometry(0.11, 0.125, 32).rotateX(
     -Math.PI / 2
   );
   const startMarkMat = new THREE.MeshBasicMaterial({
-    color: 0xa78b50,
+    color: 0xeab308,
     polygonOffset: true,
     polygonOffsetFactor: -1,
     polygonOffsetUnits: -1,
@@ -190,15 +250,9 @@ export function buildAprilTagMazeScene(
   startMark.position.set(MAZE_START_POSE.x, 0.002, MAZE_START_POSE.z);
   root.add(startMark);
 
-  // 2. Industrial Perimeter Walls (Height 0.60 m)
-  const wallMat = new THREE.MeshStandardMaterial({
-    color: 0x37434e,
-    roughness: 0.68,
-    metalness: 0.3,
-  });
-  // The solid sensor volumes retain the original size even where the artwork is mesh fencing.
+  // 2. Perimeter Walls (Height 0.60 m) — sensor/collision meshes stay identical in all 3 themes
   const sensorVolumeMat = new THREE.MeshBasicMaterial({ visible: false });
-  disposables.push(wallMat, sensorVolumeMat);
+  disposables.push(sensorVolumeMat);
 
   const perimeterSpecs: Array<[number, number, number, number, number]> = [
     [0, ROOM_HALF_M + WALL_THICKNESS_M / 2, ROOM_SIZE_M + WALL_THICKNESS_M * 2, WALL_THICKNESS_M, Math.PI],
@@ -206,19 +260,23 @@ export function buildAprilTagMazeScene(
     [ROOM_HALF_M + WALL_THICKNESS_M / 2, 0, WALL_THICKNESS_M, ROOM_SIZE_M, -Math.PI / 2],
     [-ROOM_HALF_M - WALL_THICKNESS_M / 2, 0, WALL_THICKNESS_M, ROOM_SIZE_M, Math.PI / 2],
   ];
+  const perimeterWallMeshes: THREE.Mesh[] = [];
 
   for (const [wx, wz, ww, wd, rotation] of perimeterSpecs) {
     const geo = new THREE.BoxGeometry(ww, WALL_HEIGHT_M, wd);
     disposables.push(geo);
-    const mesh = new THREE.Mesh(geo, wallMat);
+    const mesh = new THREE.Mesh(geo, labVisual.wallMat);
     mesh.position.set(wx, WALL_HEIGHT_M / 2, wz);
     mesh.castShadow = castShadows;
     mesh.receiveShadow = true;
     mesh.name = 'maze_perimeter_wall';
     root.add(mesh);
     wallMeshes.push(mesh);
+    perimeterWallMeshes.push(mesh);
 
-    visual.addWall(wx, wz, Math.max(ww, wd), WALL_HEIGHT_M, WALL_THICKNESS_M, rotation, wz > 0);
+    labVisual.addWall(wx, wz, Math.max(ww, wd), WALL_HEIGHT_M, WALL_THICKNESS_M, rotation, wz > 0);
+    classroomVisual.addWall(wx, wz, Math.max(ww, wd), WALL_HEIGHT_M, WALL_THICKNESS_M, rotation, wz > 0);
+    bedroomVisual.addWall(wx, wz, Math.max(ww, wd), WALL_HEIGHT_M, WALL_THICKNESS_M, rotation, wz > 0);
   }
 
   // Two short, realistic corner maze partitions (do not block START->0->1->2->3 corridor)
@@ -241,7 +299,9 @@ export function buildAprilTagMazeScene(
     wall.name = 'maze_inner_wall';
     root.add(wall);
     wallMeshes.push(wall);
-    visual.addFence(iw.x, iw.z, iw.w, height, iw.d);
+    labVisual.addInnerAcrylicDivider(iw.x, iw.z, iw.w, height, iw.d);
+    classroomVisual.addInnerDivider(iw.x, iw.z, iw.w, height, iw.d);
+    bedroomVisual.addInnerDivider(iw.x, iw.z, iw.w, height, iw.d);
 
     // Red safety perimeter strip around inner wall
     const pad = 0.08;
@@ -261,7 +321,9 @@ export function buildAprilTagMazeScene(
       [maxX, iw.z, lineW, stripD],
     ];
     for (const [px, pz, pw, pd] of parts) {
-      visual.addRedStrip(px, pz, pw, pd, 'red_fence_line');
+      labVisual.addRedBoundaryStrip(px, pz, pw, pd, 'red_fence_line');
+      classroomVisual.addRedStrip(px, pz, pw, pd, 'red_fence_line');
+      bedroomVisual.addRedStrip(px, pz, pw, pd, 'red_fence_line');
     }
   }
 
@@ -275,11 +337,14 @@ export function buildAprilTagMazeScene(
     [-RED_LINE_HALF_M, 0, redStripWidth, redLength],
   ];
   for (const [rx, rz, rw, rd] of redBorderSpecs) {
-    visual.addRedStrip(rx, rz, rw, rd, 'red_boundary_line');
+    labVisual.addRedBoundaryStrip(rx, rz, rw, rd, 'red_boundary_line');
+    classroomVisual.addRedStrip(rx, rz, rw, rd, 'red_boundary_line');
+    bedroomVisual.addRedStrip(rx, rz, rw, rd, 'red_boundary_line');
   }
 
   // 4. Four Official tag36h11 AprilTag Signboards (0.15 m x 0.15 m, Draggable)
-  const standBaseMat = visual.yellow;
+  const labStandBaseMat = labVisual.createStandBaseMat();
+  const standMeshes: THREE.Mesh[] = [];
   const boardBackMat = new THREE.MeshStandardMaterial({
     color: 0xe2e8f0,
     roughness: 0.75,
@@ -318,20 +383,22 @@ export function buildAprilTagMazeScene(
     // Weighted stand base sitting flush on floor
     const baseGeo = new THREE.BoxGeometry(0.14, 0.012, 0.08);
     disposables.push(baseGeo);
-    const baseMesh = new THREE.Mesh(baseGeo, standBaseMat);
+    const baseMesh = new THREE.Mesh(baseGeo, labStandBaseMat);
     baseMesh.position.set(0, 0.006, -0.015);
     baseMesh.castShadow = castShadows;
     baseMesh.receiveShadow = true;
     group.add(baseMesh);
-    visual.addContactShade(group, 0.001, 0.26, 0.18);
-    visual.addFloorCorners(group, 0.0016, 0.11, 0.08);
+    standMeshes.push(baseMesh);
+    addContactShade(group, 0.001, 0.26, 0.18);
+    addFloorCorners(group, 0.0016, 0.11, 0.08);
 
     // Support post behind board
     const postGeo = new THREE.CylinderGeometry(0.008, 0.008, 0.14, 12);
     disposables.push(postGeo);
-    const postMesh = new THREE.Mesh(postGeo, standBaseMat);
+    const postMesh = new THREE.Mesh(postGeo, labStandBaseMat);
     postMesh.position.set(0, 0.075, -0.018);
     group.add(postMesh);
+    standMeshes.push(postMesh);
 
     // White PVC mounting board (0.185 m wide x 0.21 m tall)
     const boardGeo = new THREE.BoxGeometry(0.185, 0.21, 0.008);
@@ -426,29 +493,41 @@ export function buildAprilTagMazeScene(
     let height = 0.28;
     let radius: number | undefined;
 
+    let labGroup: THREE.Group;
+    let classGroup: THREE.Group;
+    let bedGroup: THREE.Group;
+
     if (kind === 'cylinder') {
       radius = 0.12;
       width = radius * 2;
       depth = radius * 2;
       height = 0.3;
       const geo = new THREE.CylinderGeometry(radius, radius, height, 24);
-      mesh = new THREE.Mesh(geo, pylonMat);
-      visual.addBarrelDetails(mesh, radius, height);
+      mesh = new THREE.Mesh(geo, sensorVolumeMat);
+      labGroup = labVisual.addLabPylonDetails(mesh, radius, height);
+      classGroup = classroomVisual.addCylinderObstacleVisual(mesh, radius, height);
+      bedGroup = bedroomVisual.addCylinderObstacleVisual(mesh, radius, height);
     } else {
       const geo = new THREE.BoxGeometry(width, height, depth);
       mesh = new THREE.Mesh(geo, sensorVolumeMat);
-      visual.addCrateDetails(mesh, crateMat, width, depth, height);
+      labGroup = labVisual.addLabCaseDetails(mesh, width, depth, height);
+      classGroup = classroomVisual.addBoxObstacleVisual(mesh, width, depth, height);
+      bedGroup = bedroomVisual.addBoxObstacleVisual(mesh, width, depth, height);
     }
 
+    labGroup.visible = activeTheme === 'lab';
+    classGroup.visible = activeTheme === 'classroom';
+    bedGroup.visible = activeTheme === 'bedroom';
+
     mesh.position.set(x, height / 2, z);
-    mesh.castShadow = castShadows && kind === 'cylinder';
+    mesh.castShadow = false;
     mesh.receiveShadow = true;
     mesh.name = id;
     mesh.userData.dragType = 'obstacle';
     mesh.userData.obstacleId = id;
     mesh.userData.isDefault = isDefault;
-    visual.addContactShade(mesh, 0.001 - height / 2, width + 0.17, depth + 0.14);
-    visual.addFloorCorners(mesh, 0.0016 - height / 2, width / 2 + 0.032, depth / 2 + 0.032);
+    addContactShade(mesh, 0.001 - height / 2, width + 0.17, depth + 0.14);
+    addFloorCorners(mesh, 0.0016 - height / 2, width / 2 + 0.032, depth / 2 + 0.032);
 
     root.add(mesh);
 
@@ -465,7 +544,42 @@ export function buildAprilTagMazeScene(
       draggable: true,
     };
     obstacles.push(obs);
+    obstacleThemes.push({ obs, labGroup, classGroup, bedGroup });
     return obs;
+  };
+
+  const applyTheme = (theme: MazeTheme) => {
+    activeTheme = theme;
+    labVisual.group.visible = theme === 'lab';
+    classroomVisual.group.visible = theme === 'classroom';
+    bedroomVisual.group.visible = theme === 'bedroom';
+
+    const skin =
+      theme === 'classroom'
+        ? classroomVisual
+        : theme === 'bedroom'
+          ? bedroomVisual
+          : labVisual;
+    const standMat =
+      theme === 'classroom'
+        ? classroomVisual.standBaseMat
+        : theme === 'bedroom'
+          ? bedroomVisual.standBaseMat
+          : labStandBaseMat;
+
+    floorMesh.material = skin.floorMat;
+    skirtMesh.material = skin.skirtMat;
+    for (const wm of perimeterWallMeshes) {
+      wm.material = skin.wallMat;
+    }
+    for (const sm of standMeshes) {
+      sm.material = standMat;
+    }
+    for (const entry of obstacleThemes) {
+      entry.labGroup.visible = theme === 'lab';
+      entry.classGroup.visible = theme === 'classroom';
+      entry.bedGroup.visible = theme === 'bedroom';
+    }
   };
 
   // Default 2 realistic corner obstacles (out of nominal TAG 0->1->2->3 corridor, draggable into path anytime)
@@ -474,6 +588,7 @@ export function buildAprilTagMazeScene(
     addPhysicalObstacle(1.3, 1.28, 'cylinder', true);
   };
   spawnDefaultObstacles();
+  applyTheme('lab');
 
   const removeCustomObstacles = () => {
     for (let i = obstacles.length - 1; i >= 0; i--) {
@@ -482,6 +597,7 @@ export function buildAprilTagMazeScene(
       o.mesh.geometry.dispose();
       obstacles.splice(i, 1);
     }
+    obstacleThemes.length = 0;
   };
 
   const resetLayout = () => {
@@ -616,6 +732,8 @@ export function buildAprilTagMazeScene(
     isOutsideRedLine,
     clampInsideRedLine,
     resolveObstacleCollisions,
+    setTheme: applyTheme,
+    getTheme: () => activeTheme,
     dispose: () => {
       removeCustomObstacles();
       for (const d of disposables) d.dispose();

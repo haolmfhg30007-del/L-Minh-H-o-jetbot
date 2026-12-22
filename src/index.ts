@@ -1,6 +1,5 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import * as xb from 'xrblocks';
 
@@ -20,8 +19,6 @@ import {
 import {
   JETBOT_HOTSPOTS,
   ASSEMBLY_STEPS,
-  WIRING_NODES,
-  WIRING_EDGES,
   REAL_PHOTO_GALLERY,
   type HotspotSpec,
 } from './data';
@@ -33,6 +30,7 @@ import {
   type AprilTagMazeSceneHandles,
   type AprilTagBoard,
   type MazeObstacle,
+  type MazeTheme,
 } from './apriltagMazeScene';
 import {
   AprilTagNavigator,
@@ -52,7 +50,7 @@ import {
   type WarehouseObstacleKind,
 } from './warehouseArena';
 
-type AppMode = 'showroom' | 'assembly' | 'simulator' | 'telemetry' | 'apriltag';
+type AppMode = 'showroom' | 'assembly' | 'simulator' | 'apriltag';
 type SimCameraPreset = 'cam1' | 'cam2' | 'cam3' | 'cam4' | 'quad';
 
 /**
@@ -130,7 +128,6 @@ class JetBotWebApp {
   private controls!: OrbitControls;
 
   private jetbot!: JetBotModelHandles;
-  private customGltfGroup?: THREE.Group;
   private contactShadow!: THREE.Mesh;
 
   // Scene Lights (Reconfigured dynamically between Dark Studio and Industrial Warehouse)
@@ -147,6 +144,10 @@ class JetBotWebApp {
   private obstacles: ObstacleBox[] = [];
   private obstacleSpawnCounter = 0;
   private selectedSpawnKind: WarehouseObstacleKind | 'random' = 'random';
+  private simObstacleMeta = new Map<string, { kind: WarehouseObstacleKind; customColor?: number }>();
+  private customObsColor: number | undefined = undefined;
+  private guideFlagsGroup!: THREE.Group;
+  private guideFlagsVisible = true;
   private lidarFanMesh!: THREE.Mesh;
   private lidarLinesMesh!: THREE.LineSegments;
   private lidarContourMesh!: THREE.LineSegments;
@@ -178,6 +179,17 @@ class JetBotWebApp {
     quadCamIndex: number | null;
   } | null = null;
 
+  // Showroom hover highlight state (replaces numbered 1..8 pins)
+  private hoveredHotspotId: number | null = null;
+  private hoveredPartSavedEmissives = new Map<
+    THREE.MeshStandardMaterial,
+    { color: number; intensity: number }
+  >();
+  private clonedHoverMeshes = new WeakSet<THREE.Mesh>();
+
+  // Assembly auto-play timer
+  private autoAssemblyTimer: number | null = null;
+
   // Application State
   private activeAssemblyStep = 7;
   private explodedFactor = 0;
@@ -188,8 +200,6 @@ class JetBotWebApp {
   private autopilotEnabled = false;
   private readonly arenaAutopilot = new ArenaAutopilot();
   private powerOn = true;
-  private simulatedLoadActive = false;
-  private selectedWiringNodeId = 'jetson';
 
   private pose: RobotPose = {
     x: 0,
@@ -212,6 +222,8 @@ class JetBotWebApp {
   private frameCounter = 0;
 
   private hotspotPinEls = new Map<number, HTMLButtonElement>();
+  private explorerTab: 'parts' | 'photos' = 'parts';
+  private activeRealPhotoIndex = 0;
 
   // Mode 05: AprilTag Maze, Perception, Drag-and-Drop & Shared Code-to-Trajectory Drawer
   private mazeScene!: AprilTagMazeSceneHandles;
@@ -229,6 +241,11 @@ class JetBotWebApp {
     | { kind: 'obstacle'; obstacle: MazeObstacle }
     | null = null;
   private selectedTagBoard: AprilTagBoard | null = null;
+  private showroomPointerDown: { x: number; y: number; active: boolean } = {
+    x: 0,
+    y: 0,
+    active: false,
+  };
 
   constructor() {
     this.lidarDistances = new Float32Array(this.lidarRaysCount).fill(8.0);
@@ -248,8 +265,8 @@ class JetBotWebApp {
     const container = document.getElementById('canvas-container')!;
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x090c10);
-    this.scene.fog = new THREE.FogExp2(0x090c10, 0.032);
+    this.scene.background = new THREE.Color(0xf2f4f7);
+    this.scene.fog = new THREE.FogExp2(0xf2f4f7, 0.03);
 
     this.camera = new THREE.PerspectiveCamera(
       42,
@@ -389,27 +406,168 @@ class JetBotWebApp {
     this.arenaGroup = new THREE.Group();
     this.scene.add(this.arenaGroup);
 
-    // Dark Studio Floor & Technical Grid (Used in Showroom, Assembly & Telemetry)
+    // Bright White & Gold Architectural Studio Stage (Used in Showroom & Assembly)
     this.studioFloorGroup = new THREE.Group();
+    this.studioFloorGroup.name = 'showroom_architectural_stage';
+    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+
     const floorMesh = new THREE.Mesh(
-      new THREE.PlaneGeometry(32, 32).rotateX(-Math.PI / 2),
+      new THREE.PlaneGeometry(36, 36).rotateX(-Math.PI / 2),
       new THREE.MeshStandardMaterial({
-        color: 0x0b0f17,
+        color: 0xeef1f5,
         roughness: 0.85,
-        metalness: 0.15,
+        metalness: 0.04,
       })
     );
-    floorMesh.position.y = -0.005;
+    floorMesh.position.y = -0.082;
     floorMesh.receiveShadow = true;
     this.studioFloorGroup.add(floorMesh);
 
-    const gridHelper = new THREE.GridHelper(28, 28, 0x76b900, 0x1e293b);
-    gridHelper.position.y = 0.002;
-    this.studioFloorGroup.add(gridHelper);
+    // Procedural brushed white & gold calibration turntable dial texture
+    const dialCanvas = document.createElement('canvas');
+    dialCanvas.width = 1024;
+    dialCanvas.height = 1024;
+    const dctx = dialCanvas.getContext('2d')!;
+    const cx = 512;
+    const cy = 512;
+    const grad = dctx.createRadialGradient(cx, cy, 40, cx, cy, 512);
+    grad.addColorStop(0, '#ffffff');
+    grad.addColorStop(0.55, '#f8fafc');
+    grad.addColorStop(0.92, '#eef2f6');
+    grad.addColorStop(1, '#e2e8f0');
+    dctx.fillStyle = grad;
+    dctx.fillRect(0, 0, 1024, 1024);
+
+    // Concentric machined rings
+    dctx.strokeStyle = 'rgba(15, 23, 42, 0.1)';
+    dctx.lineWidth = 2;
+    for (const r of [140, 240, 355, 455]) {
+      dctx.beginPath();
+      dctx.arc(cx, cy, r, 0, Math.PI * 2);
+      dctx.stroke();
+    }
+    // Crisp gold degree calibration ticks around outer rim
+    for (let deg = 0; deg < 360; deg += 5) {
+      const rad = (deg * Math.PI) / 180;
+      const major = deg % 30 === 0;
+      const r0 = major ? 428 : 444;
+      const r1 = 456;
+      dctx.strokeStyle = major ? 'rgba(202, 138, 4, 0.78)' : 'rgba(15, 23, 42, 0.16)';
+      dctx.lineWidth = major ? 3 : 1.5;
+      dctx.beginPath();
+      dctx.moveTo(cx + Math.cos(rad) * r0, cy + Math.sin(rad) * r0);
+      dctx.lineTo(cx + Math.cos(rad) * r1, cy + Math.sin(rad) * r1);
+      dctx.stroke();
+    }
+    // Cardinal datum crosshair
+    dctx.strokeStyle = 'rgba(202, 138, 4, 0.34)';
+    dctx.lineWidth = 2;
+    dctx.beginPath();
+    dctx.moveTo(cx - 420, cy);
+    dctx.lineTo(cx + 420, cy);
+    dctx.moveTo(cx, cy - 420);
+    dctx.lineTo(cx, cy + 420);
+    dctx.stroke();
+
+    const dialTex = new THREE.CanvasTexture(dialCanvas);
+    dialTex.colorSpace = THREE.SRGBColorSpace;
+    dialTex.anisotropy = maxAniso;
+
+    // Stepped turntable plinth (top flush at y = -0.003 so wheels sit grounded cleanly at y = 0)
+    const plinthBody = new THREE.Mesh(
+      new THREE.CylinderGeometry(2.18, 2.26, 0.06, 72),
+      new THREE.MeshStandardMaterial({
+        color: 0xe2e8f0,
+        roughness: 0.48,
+        metalness: 0.15,
+      })
+    );
+    plinthBody.position.y = -0.033;
+    plinthBody.receiveShadow = true;
+    this.studioFloorGroup.add(plinthBody);
+
+    const plinthTop = new THREE.Mesh(
+      new THREE.CircleGeometry(2.17, 72).rotateX(-Math.PI / 2),
+      new THREE.MeshStandardMaterial({
+        map: dialTex,
+        roughness: 0.62,
+        metalness: 0.08,
+      })
+    );
+    plinthTop.position.y = -0.0025;
+    plinthTop.receiveShadow = true;
+    this.studioFloorGroup.add(plinthTop);
+
+    // Outer lower step ring
+    const baseStep = new THREE.Mesh(
+      new THREE.CylinderGeometry(2.65, 2.75, 0.024, 72),
+      new THREE.MeshStandardMaterial({
+        color: 0xe8edf3,
+        roughness: 0.72,
+        metalness: 0.08,
+      })
+    );
+    baseStep.position.y = -0.07;
+    baseStep.receiveShadow = true;
+    this.studioFloorGroup.add(baseStep);
+
+    // Signal yellow/gold accent trim ring around plinth top edge
+    const goldRing = new THREE.Mesh(
+      new THREE.TorusGeometry(2.18, 0.014, 14, 96).rotateX(Math.PI / 2),
+      new THREE.MeshStandardMaterial({
+        color: 0xeab308,
+        roughness: 0.3,
+        metalness: 0.65,
+      })
+    );
+    goldRing.position.y = -0.004;
+    this.studioFloorGroup.add(goldRing);
+
+    // Wide subtle outer floor ring for architectural perspective
+    const floorOuterRing = new THREE.Mesh(
+      new THREE.RingGeometry(4.15, 4.2, 96).rotateX(-Math.PI / 2),
+      new THREE.MeshBasicMaterial({
+        color: 0xeab308,
+        transparent: true,
+        opacity: 0.42,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1,
+      })
+    );
+    floorOuterRing.position.y = -0.079;
+    this.studioFloorGroup.add(floorOuterRing);
+
+    // Bright soft studio curved cyclorama backdrop
+    const cycMat = new THREE.MeshStandardMaterial({
+      color: 0xf4f6f9,
+      roughness: 0.94,
+      metalness: 0.02,
+      side: THREE.BackSide,
+    });
+    const cyclorama = new THREE.Mesh(
+      new THREE.CylinderGeometry(9.2, 9.2, 6.2, 64, 1, true),
+      cycMat
+    );
+    cyclorama.position.y = 3.0;
+    this.studioFloorGroup.add(cyclorama);
+
+    // Subtle yellow architectural band on backdrop
+    const horizonBand = new THREE.Mesh(
+      new THREE.CylinderGeometry(9.12, 9.12, 0.05, 64, 1, true),
+      new THREE.MeshBasicMaterial({
+        color: 0xfacc15,
+        transparent: true,
+        opacity: 0.52,
+        side: THREE.BackSide,
+      })
+    );
+    horizonBand.position.y = 0.22;
+    this.studioFloorGroup.add(horizonBand);
+
     this.arenaGroup.add(this.studioFloorGroup);
 
     // Industrial Warehouse Environment & Steel I-Beam Perimeter Walls (Used in Simulator Mode 3)
-    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
     this.warehouseArena = buildWarehouseArena(maxAniso, !isSoftwareGl);
     this.arenaGroup.add(this.warehouseArena.envGroup);
     for (const wallObj of this.warehouseArena.wallMeshes) {
@@ -430,6 +588,9 @@ class JetBotWebApp {
     for (const o of initialObstacles) {
       this.spawnObstacle(o.x, o.z, o.width, o.depth, o.height, o.color, o.kind);
     }
+
+    // Build Toggleable 3D Waypoint Guide Flags (Cờ chỉ dẫn) for Simulator Mode
+    this.buildGuideFlags();
 
     // 360-Degree RPLIDAR Volumetric Sweeping Fan + Precision Laser Beam + Surface Contours + Hit Dots
     const fanPositions = new Float32Array(this.lidarRaysCount * 3 * 3);
@@ -617,6 +778,7 @@ class JetBotWebApp {
           if (this.selectedSimObstacle) {
             this.selectedSimObstacle = null;
             this.syncSimObstacleHighlight();
+            this.syncObstacleCustomizerUI();
             this.updateSimStatusBar();
           }
           return;
@@ -641,7 +803,13 @@ class JetBotWebApp {
         this.controls.enabled = false;
         domEl.style.cursor = 'grabbing';
         this.syncSimObstacleHighlight();
+        this.syncObstacleCustomizerUI();
         this.updateSimStatusBar();
+        return;
+      }
+
+      if (this.mode === 'showroom') {
+        this.showroomPointerDown = { x: e.clientX, y: e.clientY, active: true };
         return;
       }
 
@@ -704,6 +872,25 @@ class JetBotWebApp {
         return;
       }
 
+      if (this.mode === 'showroom') {
+        if (e.target !== domEl || e.buttons !== 0) {
+          this.clearPartHoverHighlight();
+          return;
+        }
+        updatePointerNdc(e);
+        this.dragRaycaster.setFromCamera(this.dragPointerNdc, this.camera);
+        const hits = this.dragRaycaster.intersectObject(this.jetbot.root, true);
+        const hsId = hits.length > 0 ? this.resolveHotspotIdFromObject(hits[0].object) : null;
+        if (hsId !== null) {
+          this.applyPartHoverHighlight(hsId, e.clientX, e.clientY);
+          domEl.style.cursor = 'pointer';
+        } else {
+          this.clearPartHoverHighlight();
+          domEl.style.cursor = '';
+        }
+        return;
+      }
+
       if (this.mode !== 'apriltag') return;
       updatePointerNdc(e);
       if (!this.activeDragTarget) return;
@@ -727,12 +914,30 @@ class JetBotWebApp {
       }
     });
 
-    const endDrag = () => {
+    const endDrag = (e?: PointerEvent) => {
       if (this.activeSimDrag) {
         this.activeSimDrag = null;
         this.controls.enabled = true;
         domEl.style.cursor = this.hoveredSimObstacle ? 'grab' : '';
         this.syncSimObstacleHighlight();
+      }
+      if (this.mode === 'showroom' && this.showroomPointerDown.active) {
+        this.showroomPointerDown.active = false;
+        if (e && e.type === 'pointerup' && e.target === domEl) {
+          const dx = e.clientX - this.showroomPointerDown.x;
+          const dy = e.clientY - this.showroomPointerDown.y;
+          if (Math.hypot(dx, dy) < 6) {
+            updatePointerNdc(e);
+            this.dragRaycaster.setFromCamera(this.dragPointerNdc, this.camera);
+            const hits = this.dragRaycaster.intersectObject(this.jetbot.root, true);
+            if (hits.length > 0) {
+              const hotspotId = this.resolveHotspotIdFromObject(hits[0].object);
+              if (hotspotId !== null) {
+                this.selectHotspot(hotspotId);
+              }
+            }
+          }
+        }
       }
       if (!this.activeDragTarget) return;
       this.activeDragTarget = null;
@@ -741,7 +946,200 @@ class JetBotWebApp {
     };
     domEl.addEventListener('pointerup', endDrag);
     domEl.addEventListener('pointercancel', endDrag);
+    domEl.addEventListener('pointerleave', () => this.clearPartHoverHighlight());
     window.addEventListener('pointerup', endDrag);
+  }
+
+  private getHotspotGroups(id: number): THREE.Object3D[] {
+    const g = this.jetbot.groups;
+    switch (id) {
+      case 1: return [g.rplidarAssy];
+      case 2: return [g.jetsonNano];
+      case 3: return [g.cameraAssy];
+      case 4: return [g.wavesharePcb];
+      case 5: return [g.battery];
+      case 6: return [g.motors, g.leftWheel, g.rightWheel];
+      case 7: return [g.frontCaster, g.rearCaster];
+      case 8: return [g.antennas, g.smaConnectors];
+      default: return [];
+    }
+  }
+
+  private applyPartHoverHighlight(id: number, clientX: number, clientY: number): void {
+    const tooltip = document.getElementById('part-hover-tooltip');
+    const hs = JETBOT_HOTSPOTS.find((h) => h.id === id);
+    if (tooltip && hs) {
+      tooltip.textContent = `${hs.id}. ${hs.name}`;
+      tooltip.style.transform = `translate3d(${Math.min(clientX + 14, window.innerWidth - 260)}px, ${Math.max(64, clientY - 14)}px, 0)`;
+      tooltip.classList.remove('hidden');
+    }
+
+    if (this.hoveredHotspotId === id) return;
+    this.clearPartHoverMaterials();
+    this.hoveredHotspotId = id;
+
+    const groups = this.getHotspotGroups(id);
+    for (const grp of groups) {
+      grp.traverse((child) => {
+        if (!(child instanceof THREE.Mesh)) return;
+        const mats = Array.isArray(child.material) ? child.material : [child.material];
+        if (!this.clonedHoverMeshes.has(child)) {
+          const cloned = mats.map((m) => (m instanceof THREE.MeshStandardMaterial ? m.clone() : m));
+          child.material = Array.isArray(child.material) ? cloned : cloned[0];
+          this.clonedHoverMeshes.add(child);
+        }
+        const activeMats = Array.isArray(child.material) ? child.material : [child.material];
+        for (const m of activeMats) {
+          if (m instanceof THREE.MeshStandardMaterial && !this.hoveredPartSavedEmissives.has(m)) {
+            this.hoveredPartSavedEmissives.set(m, {
+              color: m.emissive.getHex(),
+              intensity: m.emissiveIntensity,
+            });
+            m.emissive.setHex(0xfacc15);
+            m.emissiveIntensity = Math.max(m.emissiveIntensity, 0.45);
+          }
+        }
+      });
+    }
+  }
+
+  private clearPartHoverMaterials(): void {
+    this.hoveredPartSavedEmissives.forEach((saved, mat) => {
+      mat.emissive.setHex(saved.color);
+      mat.emissiveIntensity = saved.intensity;
+    });
+    this.hoveredPartSavedEmissives.clear();
+    this.hoveredHotspotId = null;
+  }
+
+  private clearPartHoverHighlight(): void {
+    this.clearPartHoverMaterials();
+    document.getElementById('part-hover-tooltip')?.classList.add('hidden');
+    if (this.mode === 'showroom') {
+      this.renderer.domElement.style.cursor = '';
+    }
+  }
+
+  private buildGuideFlags(): void {
+    this.guideFlagsGroup = new THREE.Group();
+    this.guideFlagsGroup.name = 'sim_guide_flags';
+
+    const waypoints: Array<[number, number, string]> = [
+      [-4.6, 4.4, '1'],
+      [0.0, 5.1, '2'],
+      [4.6, 4.4, '3'],
+      [4.6, -4.4, '4'],
+      [0.0, -5.1, '5'],
+      [-4.6, -4.4, '6'],
+    ];
+
+    // Subtle dashed yellow route loop connecting all flags
+    const loopPts = waypoints.map(([x, z]) => new THREE.Vector3(x, 0.025, z));
+    loopPts.push(new THREE.Vector3(waypoints[0][0], 0.025, waypoints[0][1]));
+    const loopGeo = new THREE.BufferGeometry().setFromPoints(loopPts);
+    const loopLine = new THREE.Line(
+      loopGeo,
+      new THREE.LineDashedMaterial({
+        color: 0xeab308,
+        dashSize: 0.42,
+        gapSize: 0.24,
+        transparent: true,
+        opacity: 0.85,
+      })
+    );
+    loopLine.computeLineDistances();
+    this.guideFlagsGroup.add(loopLine);
+
+    const poleMat = new THREE.MeshStandardMaterial({
+      color: 0x334155,
+      roughness: 0.35,
+      metalness: 0.65,
+    });
+    const baseMat = new THREE.MeshStandardMaterial({
+      color: 0xfacc15,
+      roughness: 0.42,
+      metalness: 0.2,
+    });
+
+    for (const [wx, wz, label] of waypoints) {
+      const flagWrap = new THREE.Group();
+      flagWrap.position.set(wx, 0, wz);
+
+      // Weighted circular floor marker pad
+      const base = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.26, 0.05, 20), baseMat);
+      base.position.y = 0.025;
+      flagWrap.add(base);
+
+      // Vertical mast
+      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.028, 1.45, 10), poleMat);
+      pole.position.y = 0.75;
+      flagWrap.add(pole);
+
+      // Finial cap
+      const cap = new THREE.Mesh(new THREE.SphereGeometry(0.05, 10, 10), baseMat);
+      cap.position.y = 1.48;
+      flagWrap.add(cap);
+
+      // High-contrast numbered yellow/slate pennant banner
+      const fCanvas = document.createElement('canvas');
+      fCanvas.width = 256;
+      fCanvas.height = 128;
+      const fctx = fCanvas.getContext('2d')!;
+      fctx.fillStyle = '#facc15';
+      fctx.fillRect(0, 0, 256, 128);
+      fctx.fillStyle = '#0f172a';
+      fctx.fillRect(0, 0, 28, 128);
+      fctx.fillRect(0, 108, 256, 20);
+      fctx.font = 'bold 64px Chakra Petch, sans-serif';
+      fctx.textAlign = 'center';
+      fctx.textBaseline = 'middle';
+      fctx.fillText(`#${label}`, 138, 58);
+
+      const fTex = new THREE.CanvasTexture(fCanvas);
+      fTex.colorSpace = THREE.SRGBColorSpace;
+      const flagMesh = new THREE.Mesh(
+        new THREE.PlaneGeometry(0.68, 0.34),
+        new THREE.MeshStandardMaterial({
+          map: fTex,
+          roughness: 0.6,
+          metalness: 0.05,
+          side: THREE.DoubleSide,
+        })
+      );
+      flagMesh.position.set(0.36, 1.24, 0);
+      flagWrap.add(flagMesh);
+
+      this.guideFlagsGroup.add(flagWrap);
+    }
+
+    this.guideFlagsGroup.visible = false;
+    this.arenaGroup.add(this.guideFlagsGroup);
+  }
+
+  private resolveHotspotIdFromObject(obj: THREE.Object3D): number | null {
+    const g = this.jetbot.groups;
+    const mapping: Array<[THREE.Object3D, number]> = [
+      [g.rplidarAssy, 1],
+      [g.jetsonNano, 2],
+      [g.cameraAssy, 3],
+      [g.wavesharePcb, 4],
+      [g.battery, 5],
+      [g.motors, 6],
+      [g.leftWheel, 6],
+      [g.rightWheel, 6],
+      [g.frontCaster, 7],
+      [g.rearCaster, 7],
+      [g.antennas, 8],
+      [g.smaConnectors, 8],
+    ];
+    let cur: THREE.Object3D | null = obj;
+    while (cur) {
+      for (const [grp, id] of mapping) {
+        if (cur === grp) return id;
+      }
+      cur = cur.parent;
+    }
+    return null;
   }
 
   private moveSimulatorObstacle(
@@ -806,6 +1204,7 @@ class JetBotWebApp {
     if (obsIdx >= 0) this.obstacles.splice(obsIdx, 1);
     const meshIdx = this.obstacleMeshes.indexOf(mesh);
     if (meshIdx >= 0) this.obstacleMeshes.splice(meshIdx, 1);
+    this.simObstacleMeta.delete(obs.id);
     this.scanBounds.delete(mesh);
     this.arenaGroup.remove(mesh);
     this.selectedSimObstacle = null;
@@ -814,6 +1213,7 @@ class JetBotWebApp {
     this.controls.enabled = true;
     this.renderer.domElement.style.cursor = '';
     this.syncSimObstacleHighlight();
+    this.syncObstacleCustomizerUI();
     this.updateSimStatusBar();
   }
 
@@ -825,13 +1225,110 @@ class JetBotWebApp {
       return;
     }
     const isSelected = Boolean(this.activeSimDrag || this.selectedSimObstacle);
-    const accentHex = isSelected ? 0xa3e635 : 0x38bdf8;
+    const accentHex = isSelected ? 0xca8a04 : 0x0284c7;
     this.simHighlightBorderMat.color.setHex(accentHex);
     this.simHighlightFillMat.color.setHex(accentHex);
-    this.simHighlightFillMat.opacity = this.activeSimDrag ? 0.22 : isSelected ? 0.14 : 0.08;
+    this.simHighlightFillMat.opacity = this.activeSimDrag ? 0.24 : isSelected ? 0.16 : 0.1;
     this.simObstacleHighlight.position.set(active.obs.x, 0.035, active.obs.z);
     this.simObstacleHighlight.scale.set(active.obs.width + 0.18, 1, active.obs.depth + 0.18);
     this.simObstacleHighlight.visible = true;
+  }
+
+  private syncObstacleCustomizerUI(): void {
+    const label = document.getElementById('obs-cust-target-label');
+    const updateBtn = document.getElementById('btn-obs-update-sel') as HTMLButtonElement | null;
+    const deleteBtn = document.getElementById('btn-obs-delete-sel') as HTMLButtonElement | null;
+    const kindSel = document.getElementById('obs-kind-select') as HTMLSelectElement | null;
+    const wSlider = document.getElementById('obs-width-slider') as HTMLInputElement | null;
+    const dSlider = document.getElementById('obs-depth-slider') as HTMLInputElement | null;
+    const hSlider = document.getElementById('obs-height-slider') as HTMLInputElement | null;
+    const wVal = document.getElementById('obs-width-val');
+    const dVal = document.getElementById('obs-depth-val');
+    const hVal = document.getElementById('obs-height-val');
+
+    const sel = this.selectedSimObstacle;
+    if (updateBtn) updateBtn.disabled = !sel;
+    if (deleteBtn) deleteBtn.disabled = !sel;
+
+    if (!sel) {
+      if (label) label.textContent = 'Đang chọn: chưa chọn (áp dụng khi tạo mới)';
+      return;
+    }
+
+    const meta = this.simObstacleMeta.get(sel.obs.id);
+    const kindNames: Record<WarehouseObstacleKind, string> = {
+      pallet: 'Pallet gỗ',
+      barrier: 'Khối chắn',
+      steel_case: 'Thùng thiết bị',
+    };
+    const kind = meta?.kind ?? 'pallet';
+    if (label) label.textContent = `Đang chọn: ${kindNames[kind]} (${sel.obs.width.toFixed(1)}×${sel.obs.depth.toFixed(1)}m)`;
+    if (kindSel) kindSel.value = kind;
+    if (wSlider) wSlider.value = String(sel.obs.width.toFixed(1));
+    if (dSlider) dSlider.value = String(sel.obs.depth.toFixed(1));
+    if (hSlider) hSlider.value = String(sel.obs.height.toFixed(1));
+    if (wVal) wVal.textContent = sel.obs.width.toFixed(1);
+    if (dVal) dVal.textContent = sel.obs.depth.toFixed(1);
+    if (hVal) hVal.textContent = sel.obs.height.toFixed(1);
+
+    this.customObsColor = meta?.customColor;
+    document.querySelectorAll<HTMLButtonElement>('.obs-swatch-btn').forEach((sw) => {
+      const v = sw.getAttribute('data-obs-color') ?? 'default';
+      const active =
+        (v === 'default' && meta?.customColor === undefined) ||
+        (v !== 'default' && Number(v) === meta?.customColor);
+      sw.classList.toggle('active', active);
+    });
+  }
+
+  private replaceSelectedSimObstacle(
+    kind: WarehouseObstacleKind,
+    width: number,
+    depth: number,
+    height: number,
+    customColor?: number
+  ): void {
+    if (!this.selectedSimObstacle) return;
+    const { obs, mesh } = this.selectedSimObstacle;
+    const oldX = obs.x;
+    const oldZ = obs.z;
+
+    // Remove old mesh cleanly
+    const meshIdx = this.obstacleMeshes.indexOf(mesh);
+    if (meshIdx >= 0) this.obstacleMeshes.splice(meshIdx, 1);
+    this.scanBounds.delete(mesh);
+    this.arenaGroup.remove(mesh);
+
+    obs.width = width;
+    obs.depth = depth;
+    obs.height = height;
+    if (customColor !== undefined) obs.color = customColor;
+    this.simObstacleMeta.set(obs.id, { kind, customColor });
+
+    const newGroup = this.warehouseArena.createObstacleMesh(
+      kind,
+      width,
+      height,
+      depth,
+      !isSoftwareGl,
+      customColor
+    );
+    newGroup.position.set(oldX, 0, oldZ);
+    newGroup.visible = this.mode === 'simulator';
+    newGroup.userData.obstacleId = obs.id;
+    this.arenaGroup.add(newGroup);
+    this.obstacleMeshes.push(newGroup);
+    this.scanBounds.set(
+      newGroup,
+      new THREE.Box3(
+        new THREE.Vector3(oldX - width / 2, 0, oldZ - depth / 2),
+        new THREE.Vector3(oldX + width / 2, height, oldZ + depth / 2)
+      )
+    );
+    this.selectedSimObstacle = { obs, mesh: newGroup };
+    this.moveSimulatorObstacle(obs, newGroup, oldX, oldZ);
+    this.syncObstacleCustomizerUI();
+    this.updateSimStatusBar();
   }
 
   private setAddObstacleMenuOpen(open: boolean): void {
@@ -943,23 +1440,26 @@ class JetBotWebApp {
     width = 1.4,
     depth = 1.4,
     height = 1.4,
-    color = 0x76b900,
-    kind?: WarehouseObstacleKind
+    color = 0xeab308,
+    kind?: WarehouseObstacleKind,
+    customColor?: number
   ): void {
     const id = `obs_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-    const obs: ObstacleBox = { id, x, z, width, depth, height, color };
+    const obs: ObstacleBox = { id, x, z, width, depth, height, color: customColor ?? color };
     this.obstacles.push(obs);
 
     const kinds: WarehouseObstacleKind[] = ['pallet', 'barrier', 'steel_case'];
     const resolvedKind = kind ?? kinds[this.obstacleSpawnCounter % kinds.length];
     this.obstacleSpawnCounter++;
+    this.simObstacleMeta.set(id, { kind: resolvedKind, customColor });
 
     const propGroup = this.warehouseArena.createObstacleMesh(
       resolvedKind,
       width,
       height,
       depth,
-      !isSoftwareGl
+      !isSoftwareGl,
+      customColor
     );
     propGroup.position.set(x, 0, z);
     propGroup.visible = this.mode === 'simulator';
@@ -979,6 +1479,7 @@ class JetBotWebApp {
 
   private clearCustomObstacles(): void {
     this.obstacles = [];
+    this.simObstacleMeta.clear();
     this.selectedSimObstacle = null;
     this.hoveredSimObstacle = null;
     this.activeSimDrag = null;
@@ -991,6 +1492,7 @@ class JetBotWebApp {
       }
     }
     this.syncSimObstacleHighlight();
+    this.syncObstacleCustomizerUI();
     this.updateSimStatusBar();
   }
 
@@ -1012,6 +1514,9 @@ class JetBotWebApp {
       if (m.name !== 'arena_wall') {
         m.visible = visible;
       }
+    }
+    if (this.guideFlagsGroup) {
+      this.guideFlagsGroup.visible = visible && this.guideFlagsVisible;
     }
     this.setLidarVisualsVisible(visible && this.lidarScanEnabled && this.powerOn);
   }
@@ -1073,7 +1578,32 @@ class JetBotWebApp {
       explorerCollapseBtn.setAttribute('aria-expanded', String(!collapsed));
     });
 
-    // Close contextual info card & clear active hotspot / step-info state
+    // Explorer Segmented Tabs: Cấu tạo (8) vs Ảnh thực tế (10)
+    document.querySelectorAll<HTMLButtonElement>('[data-explorer-tab]').forEach((tabBtn) => {
+      tabBtn.addEventListener('click', () => {
+        const nextTab = tabBtn.getAttribute('data-explorer-tab');
+        if (nextTab === 'parts' || nextTab === 'photos') {
+          this.setExplorerTab(nextTab);
+        }
+      });
+    });
+
+    // Showroom Bottom Dock quick button for Ảnh thực tế
+    document.getElementById('btn-dock-real-photos')?.addEventListener('click', () => {
+      const panel = document.getElementById('component-explorer-panel');
+      if (panel?.classList.contains('collapsed')) {
+        panel.classList.remove('collapsed');
+        explorerCollapseBtn?.setAttribute('aria-expanded', 'true');
+      }
+      if (this.explorerTab === 'photos') {
+        this.setExplorerTab('parts');
+      } else {
+        this.setExplorerTab('photos');
+        this.selectRealPhoto(this.activeRealPhotoIndex);
+      }
+    });
+
+    // Close contextual info card & clear active hotspot / step-info / photo state
     const syncAssemblyInfoBtn = (open: boolean) => {
       const btn = document.getElementById('btn-assembly-step-info');
       if (!btn) return;
@@ -1082,10 +1612,15 @@ class JetBotWebApp {
     };
 
     document.getElementById('btn-close-info')?.addEventListener('click', () => {
-      document.getElementById('context-info-card')?.classList.add('hidden');
+      const card = document.getElementById('context-info-card');
+      card?.classList.add('hidden');
+      card?.removeAttribute('data-card-mode');
       syncAssemblyInfoBtn(false);
       this.hotspotPinEls.forEach((el) => el.classList.remove('active'));
       document.querySelectorAll<HTMLButtonElement>('[data-hotspot-dock]').forEach((btn) => {
+        btn.classList.remove('active');
+      });
+      document.querySelectorAll<HTMLButtonElement>('[data-explorer-photo]').forEach((btn) => {
         btn.classList.remove('active');
       });
     });
@@ -1148,24 +1683,29 @@ class JetBotWebApp {
       sBtn.textContent = `Bước ${s}`;
       sBtn.title = stepSpec ? stepSpec.title : `Bước lắp đặt ${s}`;
       sBtn.setAttribute('aria-label', stepSpec ? stepSpec.title : `Bước lắp đặt ${s}`);
-      sBtn.addEventListener('click', () => this.setAssemblyStep(s));
+      sBtn.addEventListener('click', () => {
+        this.stopAutoAssembly();
+        this.setAssemblyStep(s);
+      });
       stepDotsContainer.appendChild(sBtn);
     }
 
+    document.getElementById('btn-assembly-auto-play')?.addEventListener('click', () => {
+      this.toggleAutoAssembly();
+    });
     document.getElementById('btn-step-prev')?.addEventListener('click', () => {
+      this.stopAutoAssembly();
       this.setAssemblyStep(Math.max(1, this.activeAssemblyStep - 1));
     });
     document.getElementById('btn-step-next')?.addEventListener('click', () => {
+      this.stopAutoAssembly();
       this.setAssemblyStep(Math.min(7, this.activeAssemblyStep + 1));
     });
 
     // 4. Mode 3: Driving, Gamepad & Lidar Simulator Controls
     this.initDrivingControls();
 
-    // 5. Mode 4: Telemetry & Interactive Hardware Wiring Diagram
-    this.initWiringDiagram();
-
-    // 6. Unified Collapsible Bottom Dock (inline collapse button + restore pill)
+    // 5. Unified Collapsible Bottom Dock (inline collapse button + restore pill)
     document.getElementById('btn-toggle-dock')?.addEventListener('click', () => {
       this.setDockCollapsed(true);
     });
@@ -1173,10 +1713,7 @@ class JetBotWebApp {
       this.setDockCollapsed(false);
     });
 
-    // 7. GLB/GLTF File Loader
-    this.initGlbLoader();
-
-    // 8. Real Hardware Photo Gallery Modal
+    // 6. Real Hardware Photo Gallery Modal
     this.initPhotoGallery();
 
     // 9. Mode 05 Controls, Shared Code Drawer & Full HUD Toggle
@@ -1262,6 +1799,30 @@ class JetBotWebApp {
       this.resetPoseToMazeStart();
       this.updateAprilTagHudDom();
     });
+
+    // Live Maze Theme Switcher (Phòng TN ↔ Lớp học ↔ Phòng ngủ)
+    const setMazeThemeUI = (theme: MazeTheme) => {
+      this.mazeScene.setTheme(theme);
+      document
+        .querySelectorAll<HTMLButtonElement>('[data-maze-theme]')
+        .forEach((btn) => {
+          const active = btn.getAttribute('data-maze-theme') === theme;
+          btn.classList.toggle('active', active);
+          btn.setAttribute('aria-pressed', String(active));
+        });
+      if (this.mode === 'apriltag') {
+        this.applySceneLightingForMode('apriltag');
+        this.updateAprilTagHudDom();
+      }
+    };
+    document
+      .querySelectorAll<HTMLButtonElement>('[data-maze-theme]')
+      .forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const t = btn.getAttribute('data-maze-theme') as MazeTheme;
+          if (t === 'lab' || t === 'classroom' || t === 'bedroom') setMazeThemeUI(t);
+        });
+      });
 
     // Shared Code-to-Trajectory Drawer (Modes 03 & 05)
     const codePanel = document.getElementById('code-drawer-panel')!;
@@ -1578,6 +2139,103 @@ class JetBotWebApp {
       this.clearCustomObstacles();
     });
 
+    // Guide Flags Toggle (Cờ chỉ dẫn)
+    const flagsBtn = document.getElementById('btn-toggle-guide-flags');
+    flagsBtn?.addEventListener('click', () => {
+      this.guideFlagsVisible = !this.guideFlagsVisible;
+      flagsBtn.setAttribute('aria-pressed', String(this.guideFlagsVisible));
+      flagsBtn.textContent = `Cờ chỉ dẫn: ${this.guideFlagsVisible ? 'BẬT' : 'TẮT'}`;
+      flagsBtn.classList.toggle('primary', this.guideFlagsVisible);
+      if (this.guideFlagsGroup) {
+        this.guideFlagsGroup.visible = this.mode === 'simulator' && this.guideFlagsVisible;
+      }
+    });
+
+    // Obstacle Customizer Popover Wiring
+    const customizerPanel = document.getElementById('sim-obstacle-customizer');
+    const customizerToggleBtn = document.getElementById('btn-toggle-obs-customizer');
+    const setCustomizerOpen = (open: boolean) => {
+      customizerPanel?.classList.toggle('hidden', !open);
+      customizerToggleBtn?.setAttribute('aria-pressed', String(open));
+      customizerToggleBtn?.classList.toggle('primary', open);
+      if (open) this.syncObstacleCustomizerUI();
+    };
+    customizerToggleBtn?.addEventListener('click', () => {
+      const willOpen = customizerPanel?.classList.contains('hidden') ?? false;
+      setCustomizerOpen(willOpen);
+    });
+    document.getElementById('btn-close-obs-customizer')?.addEventListener('click', () => {
+      setCustomizerOpen(false);
+    });
+
+    const kindSel = document.getElementById('obs-kind-select') as HTMLSelectElement | null;
+    const wSlider = document.getElementById('obs-width-slider') as HTMLInputElement | null;
+    const dSlider = document.getElementById('obs-depth-slider') as HTMLInputElement | null;
+    const hSlider = document.getElementById('obs-height-slider') as HTMLInputElement | null;
+    const wVal = document.getElementById('obs-width-val');
+    const dVal = document.getElementById('obs-depth-val');
+    const hVal = document.getElementById('obs-height-val');
+
+    const syncSliderReadouts = () => {
+      if (wVal && wSlider) wVal.textContent = Number(wSlider.value).toFixed(1);
+      if (dVal && dSlider) dVal.textContent = Number(dSlider.value).toFixed(1);
+      if (hVal && hSlider) hVal.textContent = Number(hSlider.value).toFixed(1);
+    };
+    wSlider?.addEventListener('input', syncSliderReadouts);
+    dSlider?.addEventListener('input', syncSliderReadouts);
+    hSlider?.addEventListener('input', syncSliderReadouts);
+
+    document.querySelectorAll<HTMLButtonElement>('.obs-swatch-btn').forEach((sw) => {
+      sw.addEventListener('click', () => {
+        document.querySelectorAll<HTMLButtonElement>('.obs-swatch-btn').forEach((b) => {
+          b.classList.remove('active');
+        });
+        sw.classList.add('active');
+        const v = sw.getAttribute('data-obs-color') ?? 'default';
+        this.customObsColor = v === 'default' ? undefined : Number(v);
+      });
+    });
+
+    document.getElementById('btn-obs-apply-new')?.addEventListener('click', () => {
+      const kind = (kindSel?.value ?? 'pallet') as WarehouseObstacleKind;
+      const w = Number(wSlider?.value ?? 1.4);
+      const d = Number(dSlider?.value ?? 1.4);
+      const h = Number(hSlider?.value ?? 1.4);
+      const innerHalf = ARENA_WALL_CENTER - ARENA_WALL_THICKNESS / 2 - 1.2;
+      const dist = 3.2;
+      const fx = Math.max(
+        -innerHalf,
+        Math.min(innerHalf, this.pose.x + Math.sin(this.pose.heading) * dist)
+      );
+      const fz = Math.max(
+        -innerHalf,
+        Math.min(innerHalf, this.pose.z + Math.cos(this.pose.heading) * dist)
+      );
+      this.spawnObstacle(
+        Number(fx.toFixed(2)),
+        Number(fz.toFixed(2)),
+        w,
+        d,
+        h,
+        this.customObsColor ?? 0xeab308,
+        kind,
+        this.customObsColor
+      );
+    });
+
+    document.getElementById('btn-obs-update-sel')?.addEventListener('click', () => {
+      if (!this.selectedSimObstacle) return;
+      const kind = (kindSel?.value ?? 'pallet') as WarehouseObstacleKind;
+      const w = Number(wSlider?.value ?? 1.4);
+      const d = Number(dSlider?.value ?? 1.4);
+      const h = Number(hSlider?.value ?? 1.4);
+      this.replaceSelectedSimObstacle(kind, w, d, h, this.customObsColor);
+    });
+
+    document.getElementById('btn-obs-delete-sel')?.addEventListener('click', () => {
+      this.deleteSelectedSimObstacle();
+    });
+
     document.getElementById('btn-reset-pose')?.addEventListener('click', () => {
       this.arenaAutopilot.reset();
       this.pose.x = 0;
@@ -1648,16 +2306,16 @@ class JetBotWebApp {
     const contactMat = this.contactShadow.material as THREE.MeshBasicMaterial;
 
     if (mode === 'simulator') {
-      // Industrial warehouse ceiling lighting + wide shadow frustum covering entire 28x28 arena
-      this.scene.background = new THREE.Color(0x282d34);
-      this.scene.fog = new THREE.FogExp2(0x282d34, 0.013);
-      this.hemiLight.color.setHex(0xdce6f0);
-      this.hemiLight.groundColor.setHex(0x3c4148);
-      this.hemiLight.intensity = 1.48;
+      // Bright daylight proving-ground lighting covering entire 28x28 arena
+      this.scene.background = new THREE.Color(0xeaf0f6);
+      this.scene.fog = new THREE.FogExp2(0xeaf0f6, 0.0085);
+      this.hemiLight.color.setHex(0xffffff);
+      this.hemiLight.groundColor.setHex(0xcbd5e1);
+      this.hemiLight.intensity = 1.55;
 
-      this.keyLight.color.setHex(0xfff7ec);
-      this.keyLight.intensity = 2.25;
-      this.keyLight.position.set(11, 19, 9);
+      this.keyLight.color.setHex(0xfffdf5);
+      this.keyLight.intensity = 2.1;
+      this.keyLight.position.set(12, 22, 10);
       const sd = 18;
       this.keyLight.shadow.camera.left = -sd;
       this.keyLight.shadow.camera.right = sd;
@@ -1666,57 +2324,91 @@ class JetBotWebApp {
       this.keyLight.shadow.camera.far = 48;
       this.keyLight.shadow.camera.updateProjectionMatrix();
 
-      this.fillLight.color.setHex(0xa8bbd0);
-      this.fillLight.intensity = 0.85;
-      this.fillLight.position.set(-10, 11, -9);
+      this.fillLight.color.setHex(0xdbeafe);
+      this.fillLight.intensity = 0.9;
+      this.fillLight.position.set(-10, 12, -9);
 
-      this.rimLight.color.setHex(0xc8d2dc);
-      this.rimLight.intensity = 0.35;
+      this.rimLight.color.setHex(0xfde68a);
+      this.rimLight.intensity = 0.4;
 
-      contactMat.opacity = 0.88;
+      contactMat.opacity = 0.36;
       this.controls.maxDistance = 42;
     } else if (mode === 'apriltag') {
-      this.scene.background = new THREE.Color(0x101820);
-      this.scene.fog = null;
-      this.hemiLight.color.setHex(0xe0f2fe);
-      this.hemiLight.groundColor.setHex(0x111827);
-      this.hemiLight.intensity = 1.35;
-      this.keyLight.color.setHex(0xfffbeb);
-      this.keyLight.intensity = 2.4;
-      this.keyLight.position.set(4.5, 7.5, 5.0);
+      const theme = this.mazeScene?.getTheme() ?? 'lab';
+      if (theme === 'classroom') {
+        this.scene.background = new THREE.Color(0xefe8d8);
+        this.scene.fog = new THREE.FogExp2(0xefe8d8, 0.02);
+        this.hemiLight.color.setHex(0xfffdf6);
+        this.hemiLight.groundColor.setHex(0xb8ab96);
+        this.hemiLight.intensity = 1.62;
+        this.keyLight.color.setHex(0xfff4d6);
+        this.keyLight.intensity = 2.05;
+        this.keyLight.position.set(5.2, 8.0, 4.8);
+        this.fillLight.color.setHex(0xe0f2fe);
+        this.fillLight.intensity = 0.85;
+        this.fillLight.position.set(-5.0, 4.2, -3.5);
+        this.rimLight.color.setHex(0xfde68a);
+        this.rimLight.intensity = 0.42;
+        contactMat.opacity = 0.34;
+      } else if (theme === 'bedroom') {
+        this.scene.background = new THREE.Color(0xede3d2);
+        this.scene.fog = new THREE.FogExp2(0xede3d2, 0.022);
+        this.hemiLight.color.setHex(0xfff7ed);
+        this.hemiLight.groundColor.setHex(0xbfa992);
+        this.hemiLight.intensity = 1.55;
+        this.keyLight.color.setHex(0xffe9c2);
+        this.keyLight.intensity = 1.95;
+        this.keyLight.position.set(4.5, 7.6, 5.2);
+        this.fillLight.color.setHex(0xfef3c7);
+        this.fillLight.intensity = 0.82;
+        this.fillLight.position.set(-4.8, 4.0, -3.2);
+        this.rimLight.color.setHex(0xfcd34d);
+        this.rimLight.intensity = 0.48;
+        contactMat.opacity = 0.32;
+      } else {
+        this.scene.background = new THREE.Color(0xdbe4ee);
+        this.scene.fog = new THREE.FogExp2(0xdbe4ee, 0.022);
+        this.hemiLight.color.setHex(0xffffff);
+        this.hemiLight.groundColor.setHex(0x9fb0c2);
+        this.hemiLight.intensity = 1.65;
+        this.keyLight.color.setHex(0xfffdf5);
+        this.keyLight.intensity = 2.05;
+        this.keyLight.position.set(4.8, 8.2, 5.2);
+        this.fillLight.color.setHex(0xdbeafe);
+        this.fillLight.intensity = 0.95;
+        this.fillLight.position.set(-5.0, 4.5, -3.5);
+        this.rimLight.color.setHex(0xfde68a);
+        this.rimLight.intensity = 0.5;
+        contactMat.opacity = 0.38;
+      }
       this.keyLight.shadow.camera.left = -6;
       this.keyLight.shadow.camera.right = 6;
       this.keyLight.shadow.camera.top = 6;
       this.keyLight.shadow.camera.bottom = -6;
       this.keyLight.shadow.camera.far = 25;
       this.keyLight.shadow.camera.updateProjectionMatrix();
-      this.fillLight.color.setHex(0x93c5fd);
-      this.fillLight.intensity = 1.1;
-      this.rimLight.color.setHex(0x76b900);
-      this.rimLight.intensity = 0.95;
-      contactMat.opacity = 0.75;
     } else {
-      // Dark Studio lighting for Showroom, Assembly & Telemetry
-      this.scene.background = new THREE.Color(0x090c10);
-      this.scene.fog = new THREE.FogExp2(0x090c10, 0.032);
-      this.hemiLight.color.setHex(0xe0f2fe);
-      this.hemiLight.groundColor.setHex(0x111827);
-      this.hemiLight.intensity = 1.35;
-      this.keyLight.color.setHex(0xfffbeb);
-      this.keyLight.intensity = 2.4;
-      this.keyLight.position.set(4.5, 7.5, 5.0);
+      // Bright White & Gold Studio Lighting for Showroom & Assembly
+      this.scene.background = new THREE.Color(0xf2f4f7);
+      this.scene.fog = new THREE.FogExp2(0xf2f4f7, 0.03);
+      this.hemiLight.color.setHex(0xffffff);
+      this.hemiLight.groundColor.setHex(0xd6dce5);
+      this.hemiLight.intensity = 1.5;
+      this.keyLight.color.setHex(0xfffdf6);
+      this.keyLight.intensity = 2.25;
+      this.keyLight.position.set(4.2, 6.8, 4.6);
       this.keyLight.shadow.camera.left = -6;
       this.keyLight.shadow.camera.right = 6;
       this.keyLight.shadow.camera.top = 6;
       this.keyLight.shadow.camera.bottom = -6;
       this.keyLight.shadow.camera.far = 25;
       this.keyLight.shadow.camera.updateProjectionMatrix();
-      this.fillLight.color.setHex(0x93c5fd);
-      this.fillLight.intensity = 1.1;
-      this.fillLight.position.set(-5.0, 3.5, -3.5);
-      this.rimLight.color.setHex(0x76b900);
-      this.rimLight.intensity = 0.95;
-      contactMat.opacity = 0.75;
+      this.fillLight.color.setHex(0xdbeafe);
+      this.fillLight.intensity = 0.95;
+      this.fillLight.position.set(-5.0, 3.2, -3.2);
+      this.rimLight.color.setHex(0xfacc15);
+      this.rimLight.intensity = 0.72;
+      contactMat.opacity = 0.28;
       this.controls.maxDistance = 18;
     }
   }
@@ -1780,305 +2472,93 @@ class JetBotWebApp {
     btn.classList.toggle('primary', this.autopilotEnabled);
   }
 
-  private initWiringDiagram(): void {
-    const nodesLayer = document.getElementById('wiring-nodes-layer')!;
-    const svg = document.getElementById('wiring-svg')!;
+  private setExplorerTab(tab: 'parts' | 'photos'): void {
+    this.explorerTab = tab;
+    const isPhotos = tab === 'photos';
 
-    nodesLayer.innerHTML = '';
-
-    // Orthogonal 90-degree PCB trace routing in percentage coordinates (0..100)
-    const edgeRoutes: Record<
-      string,
-      { pts: Array<[number, number]>; labelPos: [number, number] }
-    > = {
-      'camera->jetson': {
-        pts: [
-          [15, 18],
-          [50, 18],
-        ],
-        labelPos: [32.5, 18],
-      },
-      'gamepad->jetson': {
-        pts: [
-          [15, 50],
-          [37, 50],
-          [37, 27],
-          [50, 27],
-        ],
-        labelPos: [31, 50],
-      },
-      'battery->waveshare': {
-        pts: [
-          [15, 81],
-          [50, 81],
-        ],
-        labelPos: [32.5, 81],
-      },
-      'waveshare->jetson': {
-        pts: [
-          [50, 80],
-          [50, 22],
-        ],
-        labelPos: [50, 51],
-      },
-      'waveshare->motors': {
-        pts: [
-          [50, 80],
-          [85, 80],
-        ],
-        labelPos: [67.5, 80],
-      },
-      'rplidar->waveshare': {
-        pts: [
-          [85, 22],
-          [68, 22],
-          [68, 74],
-          [50, 74],
-        ],
-        labelPos: [68, 48],
-      },
-    };
-
-    const nodeMap = new Map(WIRING_NODES.map((n) => [n.id, n]));
-    let svgHtml = '';
-
-    WIRING_EDGES.forEach((edge, idx) => {
-      const fromNode = nodeMap.get(edge.from);
-      const toNode = nodeMap.get(edge.to);
-      if (!fromNode || !toNode) return;
-
-      const key = `${edge.from}->${edge.to}`;
-      const route = edgeRoutes[key] ?? {
-        pts: [
-          [fromNode.x, fromNode.y],
-          [toNode.x, toNode.y],
-        ],
-        labelPos: [(fromNode.x + toNode.x) / 2, (fromNode.y + toNode.y) / 2],
-      };
-
-      const d = route.pts
-        .map(([px, py], i) => `${i === 0 ? 'M' : 'L'} ${(px * 10).toFixed(1)} ${(py * 3.6).toFixed(1)}`)
-        .join(' ');
-
-      const stroke =
-        edge.type === 'power'
-          ? '#f59e0b'
-          : edge.type === 'rf'
-            ? '#38bdf8'
-            : '#76b900';
-
-      svgHtml += `
-        <path
-          class="wiring-edge-path"
-          data-edge-idx="${idx}"
-          data-edge-from="${edge.from}"
-          data-edge-to="${edge.to}"
-          data-edge-type="${edge.type}"
-          d="${d}"
-          fill="none"
-          stroke="${stroke}"
-          stroke-width="1.75"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-          vector-effect="non-scaling-stroke"
-          ${edge.type === 'rf' ? 'stroke-dasharray="5 4"' : ''}
-        />
-      `;
-
-      // Crisp HTML edge label chip with semantic dot indicator (not color alone)
-      const lbl = document.createElement('span');
-      lbl.className = `wiring-edge-label type-${edge.type}`;
-      lbl.setAttribute('data-edge-idx', String(idx));
-      lbl.setAttribute('data-edge-from', edge.from);
-      lbl.setAttribute('data-edge-to', edge.to);
-      lbl.style.left = `${route.labelPos[0]}%`;
-      lbl.style.top = `${route.labelPos[1]}%`;
-      lbl.innerHTML = `<i class="edge-dot" aria-hidden="true"></i><span>${edge.label}</span>`;
-      nodesLayer.appendChild(lbl);
+    document.querySelectorAll<HTMLButtonElement>('[data-explorer-tab]').forEach((btn) => {
+      const active = btn.getAttribute('data-explorer-tab') === tab;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-selected', String(active));
     });
 
-    svg.innerHTML = svgHtml;
+    document.getElementById('hotspot-buttons-container')?.classList.toggle('hidden', isPhotos);
+    document.getElementById('explorer-photos-container')?.classList.toggle('hidden', !isPhotos);
 
-    const applyWiringSelection = (selectedId: string) => {
-      this.selectedWiringNodeId = selectedId;
-      const connectedNodeIds = new Set<string>([selectedId]);
-
-      svg.querySelectorAll<SVGPathElement>('.wiring-edge-path').forEach((pathEl) => {
-        const fromId = pathEl.getAttribute('data-edge-from') ?? '';
-        const toId = pathEl.getAttribute('data-edge-to') ?? '';
-        const isConn = fromId === selectedId || toId === selectedId;
-        pathEl.classList.toggle('connected', isConn);
-        pathEl.classList.toggle('dimmed', !isConn);
-        if (isConn) {
-          connectedNodeIds.add(fromId);
-          connectedNodeIds.add(toId);
-        }
-      });
-
-      nodesLayer.querySelectorAll<HTMLElement>('.wiring-edge-label').forEach((lblEl) => {
-        const fromId = lblEl.getAttribute('data-edge-from') ?? '';
-        const toId = lblEl.getAttribute('data-edge-to') ?? '';
-        const isConn = fromId === selectedId || toId === selectedId;
-        lblEl.classList.toggle('connected', isConn);
-        lblEl.classList.toggle('dimmed', !isConn);
-      });
-
-      nodesLayer.querySelectorAll<HTMLButtonElement>('.wiring-node-btn').forEach((btnEl) => {
-        const id = btnEl.getAttribute('data-wiring-node') ?? '';
-        btnEl.classList.toggle('active', id === selectedId);
-        btnEl.classList.toggle('neighbor', id !== selectedId && connectedNodeIds.has(id));
-        btnEl.classList.toggle('dimmed', !connectedNodeIds.has(id));
-      });
-
-      const node = nodeMap.get(selectedId);
-      if (node) {
-        document.getElementById('wiring-sel-bus')!.textContent = node.bus;
-        document.getElementById('wiring-sel-title')!.textContent = `${node.title}:`;
-        document.getElementById('wiring-sel-desc')!.textContent = node.details;
-      }
-    };
-
-    // Render interactive hardware blocks with semantic domain stripe
-    for (const node of WIRING_NODES) {
-      const domain =
-        node.id === 'battery'
-          ? 'power'
-          : node.id === 'gamepad'
-            ? 'rf'
-            : 'data';
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'wiring-node-btn';
-      btn.style.left = `${node.x}%`;
-      btn.style.top = `${node.y}%`;
-      btn.setAttribute('data-wiring-node', node.id);
-      btn.setAttribute('data-node-domain', domain);
-      btn.innerHTML = `
-        <span class="wn-title">${node.title}</span>
-        <span class="wn-sub">${node.subtitle}</span>
-        <span class="wn-volt">${node.voltage}</span>
-      `;
-      btn.addEventListener('click', () => applyWiringSelection(node.id));
-      nodesLayer.appendChild(btn);
+    const countPill = document.getElementById('explorer-count-pill');
+    const sub = document.getElementById('explorer-subtitle');
+    if (countPill) {
+      countPill.textContent = isPhotos ? `${REAL_PHOTO_GALLERY.length} ảnh` : `${JETBOT_HOTSPOTS.length} cụm`;
+    }
+    if (sub) {
+      sub.textContent = isPhotos
+        ? 'Ảnh chụp thực tế & bản vẽ đối chiếu trực tiếp'
+        : 'Chọn linh kiện để xem cận cảnh & thông số';
     }
 
-    applyWiringSelection(this.selectedWiringNodeId);
-
-    // Power ON/OFF toggle button on Telemetry card
-    const pwrBtn = document.getElementById('btn-toggle-power')!;
-    pwrBtn.addEventListener('click', () => {
-      this.powerOn = !this.powerOn;
-      document.body.setAttribute('data-power', this.powerOn ? 'on' : 'off');
-      pwrBtn.textContent = `Công tắc: ${this.powerOn ? 'ON' : 'OFF'}`;
-      // Animate physical 3D switch knob on rear of Waveshare PCB
-      gsap.to(this.jetbot.animatable.powerSwitchKnob.position, {
-        x: this.powerOn ? -0.4 : -0.35,
-        duration: 0.25,
-      });
-      const telemetry = computeTelemetry(
-        this.pose,
-        this.lidarScanEnabled,
-        this.powerOn,
-        this.elapsedTotal
-      );
-      this.jetbot.updateOledScreen(telemetry);
-      this.updateTelemetryDom(telemetry);
-    });
-
-    // Simulated 80% motor load button in Telemetry mode
-    const loadBtn = document.getElementById('btn-tele-test-load')!;
-    loadBtn.addEventListener('click', () => {
-      this.simulatedLoadActive = !this.simulatedLoadActive;
-      loadBtn.textContent = this.simulatedLoadActive
-        ? 'Đang chạy tải 80% (265 RPM) · Nhấn để dừng'
-        : 'Giả lập tải động cơ 80%';
-      loadBtn.classList.toggle('active-run', this.simulatedLoadActive);
-      if (this.simulatedLoadActive) {
-        this.pose.leftRpm = 265;
-        this.pose.rightRpm = 265;
-        this.pose.linearVelocity = 0.27;
-        this.pose.angularVelocity = 0.21;
-      } else {
-        this.pose.leftRpm = 0;
-        this.pose.rightRpm = 0;
-        this.pose.linearVelocity = 0;
-        this.pose.angularVelocity = 0;
-      }
-      const telemetry = computeTelemetry(
-        this.pose,
-        this.lidarScanEnabled,
-        this.powerOn,
-        this.elapsedTotal
-      );
-      this.jetbot.updateOledScreen(telemetry);
-      this.updateTelemetryDom(telemetry);
-    });
-
-    document.getElementById('btn-tele-View3d')?.addEventListener('click', () => {
-      this.switchMode('showroom');
-    });
+    const dockBtn = document.getElementById('btn-dock-real-photos');
+    if (dockBtn) {
+      dockBtn.setAttribute('aria-pressed', String(isPhotos));
+      dockBtn.classList.toggle('primary', isPhotos);
+      dockBtn.textContent = `Ảnh thực tế (${REAL_PHOTO_GALLERY.length})`;
+    }
   }
 
-  private initGlbLoader(): void {
-    const fileInput = document.getElementById('glb-file-input') as HTMLInputElement;
-    const resetBtn = document.getElementById('btn-reset-model')!;
-    const loader = new GLTFLoader();
+  private selectRealPhoto(index: number): void {
+    const total = REAL_PHOTO_GALLERY.length;
+    if (total === 0) return;
+    const safeIdx = ((index % total) + total) % total;
+    this.activeRealPhotoIndex = safeIdx;
+    const item = REAL_PHOTO_GALLERY[safeIdx];
 
-    fileInput.addEventListener('change', () => {
-      const file = fileInput.files?.[0];
-      if (!file) return;
-      const objectUrl = URL.createObjectURL(file);
-      loader.load(
-        objectUrl,
-        (gltf) => {
-          URL.revokeObjectURL(objectUrl);
-          if (this.customGltfGroup) {
-            this.scene.remove(this.customGltfGroup);
-          }
-          this.customGltfGroup = gltf.scene;
-          // Auto-scale and ground the imported CAD model to match the 2.13 unit JetBot footprint
-          const box = new THREE.Box3().setFromObject(this.customGltfGroup);
-          const size = box.getSize(new THREE.Vector3());
-          const maxDim = Math.max(size.x, size.y, size.z) || 1;
-          const scale = 2.15 / maxDim;
-          this.customGltfGroup.scale.setScalar(scale);
-
-          const scaledBox = new THREE.Box3().setFromObject(this.customGltfGroup);
-          const center = scaledBox.getCenter(new THREE.Vector3());
-          this.customGltfGroup.position.set(
-            -center.x,
-            -scaledBox.min.y,
-            -center.z
-          );
-
-          this.jetbot.root.visible = false;
-          this.scene.add(this.customGltfGroup);
-          resetBtn.classList.remove('hidden');
-        },
-        undefined,
-        (err) => {
-          console.error('Error loading GLB/GLTF file:', err);
-          URL.revokeObjectURL(objectUrl);
-        }
-      );
+    this.hotspotPinEls.forEach((el) => el.classList.remove('active'));
+    document.querySelectorAll<HTMLButtonElement>('[data-hotspot-dock]').forEach((btn) => {
+      btn.classList.remove('active');
+    });
+    document.querySelectorAll<HTMLButtonElement>('[data-explorer-photo]').forEach((btn) => {
+      btn.classList.toggle('active', Number(btn.getAttribute('data-explorer-photo')) === safeIdx);
     });
 
-    resetBtn.addEventListener('click', () => {
-      if (this.customGltfGroup) {
-        this.scene.remove(this.customGltfGroup);
-        this.customGltfGroup = undefined;
-      }
-      this.jetbot.root.visible = true;
-      resetBtn.classList.add('hidden');
-      fileInput.value = '';
-    });
+    const card = document.getElementById('context-info-card');
+    if (!card) return;
+    card.setAttribute('data-card-mode', 'photo');
+    document.getElementById('info-code')!.textContent = `ẢNH THỰC TẾ ${String(safeIdx + 1).padStart(2, '0')} / ${String(total).padStart(2, '0')}`;
+    document.getElementById('info-title')!.textContent = item.title;
+    document.getElementById('info-subtitle')!.textContent = 'Đối chiếu phần cứng Waveshare JetBot ROS AI Kit';
+    document.getElementById('info-desc')!.textContent = item.caption;
+
+    const img = document.getElementById('info-image') as HTMLImageElement;
+    img.src = item.src;
+    img.alt = item.title;
+
+    document.getElementById('info-photo-actions')?.classList.remove('hidden');
+    card.classList.remove('hidden');
   }
 
   private initPhotoGallery(): void {
     const modal = document.getElementById('photo-gallery-modal') as HTMLDialogElement;
-    const openBtn = document.getElementById('btn-photo-gallery')!;
-    const closeBtn = document.getElementById('btn-close-gallery')!;
+    const openBtns = [
+      document.getElementById('btn-photo-gallery'),
+      document.getElementById('btn-open-gallery-modal'),
+      document.getElementById('btn-info-photo-zoom'),
+    ].filter((el): el is HTMLElement => el !== null);
+    const closeBtn = document.getElementById('btn-close-gallery');
     const grid = document.getElementById('gallery-grid-container')!;
+    const inlineGrid = document.getElementById('explorer-photos-grid');
+    const countBadge = document.getElementById('explorer-photos-count');
+    const dockBtn = document.getElementById('btn-dock-real-photos');
+
+    if (countBadge) countBadge.textContent = String(REAL_PHOTO_GALLERY.length);
+    if (dockBtn) dockBtn.textContent = `Ảnh thực tế (${REAL_PHOTO_GALLERY.length})`;
+
+    const openModal = () => {
+      if (typeof modal.showModal === 'function') modal.showModal();
+      else modal.setAttribute('open', 'true');
+    };
+    const closeModal = () => {
+      if (typeof modal.close === 'function') modal.close();
+      else modal.removeAttribute('open');
+    };
 
     grid.innerHTML = REAL_PHOTO_GALLERY.map(
       (item) => `
@@ -2092,13 +2572,40 @@ class JetBotWebApp {
     `
     ).join('');
 
-    openBtn.addEventListener('click', () => {
-      if (typeof modal.showModal === 'function') modal.showModal();
-      else modal.setAttribute('open', 'true');
+    if (inlineGrid) {
+      inlineGrid.innerHTML = REAL_PHOTO_GALLERY.map(
+        (item, idx) => `
+        <button type="button" class="explorer-photo-card" data-explorer-photo="${idx}" title="${item.title}">
+          <img class="explorer-photo-thumb" src="${item.src}" alt="${item.title}" referrerpolicy="no-referrer" loading="lazy" />
+          <span class="explorer-photo-title">${item.title}</span>
+        </button>
+      `
+      ).join('');
+
+      inlineGrid.querySelectorAll<HTMLButtonElement>('[data-explorer-photo]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const idx = Number(btn.getAttribute('data-explorer-photo'));
+          this.selectRealPhoto(idx);
+        });
+      });
+    }
+
+    document.getElementById('btn-info-photo-prev')?.addEventListener('click', () => {
+      this.selectRealPhoto(this.activeRealPhotoIndex - 1);
     });
-    closeBtn.addEventListener('click', () => {
-      if (typeof modal.close === 'function') modal.close();
-      else modal.removeAttribute('open');
+    document.getElementById('btn-info-photo-next')?.addEventListener('click', () => {
+      this.selectRealPhoto(this.activeRealPhotoIndex + 1);
+    });
+    document.getElementById('info-image')?.addEventListener('click', () => {
+      if (document.getElementById('context-info-card')?.getAttribute('data-card-mode') === 'photo') {
+        openModal();
+      }
+    });
+
+    openBtns.forEach((btn) => btn.addEventListener('click', openModal));
+    closeBtn?.addEventListener('click', closeModal);
+    modal.addEventListener('click', (e) => {
+      if (e.target === modal) closeModal();
     });
   }
 
@@ -2110,6 +2617,10 @@ class JetBotWebApp {
     this.syncAutoRotateState();
 
     // Stop active autonomous tasks when changing mode
+    this.clearPartHoverHighlight();
+    if (prevMode === 'assembly' && nextMode !== 'assembly') {
+      this.stopAutoAssembly();
+    }
     if (prevMode === 'apriltag' && nextMode !== 'apriltag') {
       this.mazeNavigator.stop();
       this.codeExecutor.stop();
@@ -2117,8 +2628,8 @@ class JetBotWebApp {
       this.arenaGroup.visible = true;
       this.jetbot.root.scale.setScalar(1);
       this.contactShadow.scale.setScalar(1);
-      this.scene.background = new THREE.Color(0x090c10);
-      this.scene.fog = new THREE.FogExp2(0x090c10, 0.032);
+      this.scene.background = new THREE.Color(0xf2f4f7);
+      this.scene.fog = new THREE.FogExp2(0xf2f4f7, 0.03);
       this.controls.minDistance = 0.85;
       this.controls.maxDistance = 18;
       this.codeExecutor.clearTrail();
@@ -2131,7 +2642,12 @@ class JetBotWebApp {
       this.controls.enabled = true;
       this.renderer.domElement.style.cursor = '';
       this.syncSimObstacleHighlight();
+      this.syncObstacleCustomizerUI();
       this.setAddObstacleMenuOpen(false);
+      document.getElementById('sim-obstacle-customizer')?.classList.add('hidden');
+      const custBtn = document.getElementById('btn-toggle-obs-customizer');
+      custBtn?.setAttribute('aria-pressed', 'false');
+      custBtn?.classList.remove('primary');
     }
 
     // Update top nav active state
@@ -2143,19 +2659,15 @@ class JetBotWebApp {
     document.getElementById('dock-mode-showroom')?.classList.toggle('hidden', nextMode !== 'showroom');
     document.getElementById('dock-mode-assembly')?.classList.toggle('hidden', nextMode !== 'assembly');
     document.getElementById('dock-mode-simulator')?.classList.toggle('hidden', nextMode !== 'simulator');
-    document.getElementById('dock-mode-telemetry')?.classList.toggle('hidden', nextMode !== 'telemetry');
     document.getElementById('dock-mode-apriltag')?.classList.toggle('hidden', nextMode !== 'apriltag');
 
-    if (nextMode !== 'telemetry') {
-      this.setDockCollapsed(false);
-    }
+    this.setDockCollapsed(false);
 
-    // Toggle auxiliary overlays
-    document.getElementById('hotspots-layer')?.classList.toggle('hidden', nextMode !== 'showroom');
+    // Toggle auxiliary overlays (numbered pins always stay hidden — replaced by hover highlight glow)
+    document.getElementById('hotspots-layer')?.classList.add('hidden');
     document.getElementById('component-explorer-panel')?.classList.toggle('hidden', nextMode !== 'showroom');
     document.getElementById('sensor-pip-cluster')?.classList.toggle('hidden', nextMode !== 'simulator');
     document.getElementById('gamepad-widget')?.classList.toggle('hidden', nextMode !== 'simulator');
-    document.getElementById('telemetry-dashboard')?.classList.toggle('hidden', nextMode !== 'telemetry');
     document.getElementById('apriltag-hud-cluster')?.classList.toggle('hidden', nextMode !== 'apriltag');
     document
       .getElementById('quad-cam-overlay')
@@ -2204,11 +2716,6 @@ class JetBotWebApp {
       this.updateRobotTransform();
       this.setArenaObstaclesVisible(true);
       this.setSimCameraPreset(this.simCameraPreset, true);
-    } else if (nextMode === 'telemetry') {
-      infoCard.classList.add('hidden');
-      this.targetExplodedFactor = 0;
-      this.setAssemblyStep(7, false);
-      this.setArenaObstaclesVisible(false);
     } else if (nextMode === 'apriltag') {
       infoCard.classList.add('hidden');
       this.targetExplodedFactor = 0;
@@ -2219,8 +2726,7 @@ class JetBotWebApp {
       this.mazeScene.root.visible = true;
       this.jetbot.root.scale.setScalar(0.1);
       this.contactShadow.scale.setScalar(0.1);
-      this.scene.background = new THREE.Color(0x101820);
-      this.scene.fog = null;
+      this.applySceneLightingForMode('apriltag');
       this.controls.minDistance = 0.45;
       this.controls.maxDistance = 10;
       this.resetPoseToMazeStart();
@@ -2247,6 +2753,11 @@ class JetBotWebApp {
   }
 
   private populateInfoCardForHotspot(hs: HotspotSpec): void {
+    document.getElementById('context-info-card')?.removeAttribute('data-card-mode');
+    document.getElementById('info-photo-actions')?.classList.add('hidden');
+    document.querySelectorAll<HTMLButtonElement>('[data-explorer-photo]').forEach((btn) => {
+      btn.classList.remove('active');
+    });
     document.getElementById('info-code')!.textContent = hs.code;
     document.getElementById('info-title')!.textContent = `${hs.id}. ${hs.name}`;
     document.getElementById('info-subtitle')!.textContent = `Vị trí: ${hs.locationLabel}`;
@@ -2308,6 +2819,8 @@ class JetBotWebApp {
 
     const stepInfo = ASSEMBLY_STEPS.find((item) => item.step === stepNum);
     if (stepInfo && this.mode === 'assembly') {
+      document.getElementById('context-info-card')?.removeAttribute('data-card-mode');
+      document.getElementById('info-photo-actions')?.classList.add('hidden');
       document.getElementById('info-code')!.textContent = `BƯỚC LẮP RÁP 0${stepInfo.step} / 07`;
       document.getElementById('info-title')!.textContent = stepInfo.title;
       document.getElementById('info-subtitle')!.textContent = stepInfo.subtitle;
@@ -2338,6 +2851,54 @@ class JetBotWebApp {
       if (animateCamera) {
         this.flyCameraTo(stepInfo.cameraPos, stepInfo.cameraTarget);
       }
+    }
+  }
+
+  private toggleAutoAssembly(): void {
+    if (this.autoAssemblyTimer !== null) {
+      this.stopAutoAssembly();
+      return;
+    }
+    const btn = document.getElementById('btn-assembly-auto-play');
+    if (btn) {
+      btn.setAttribute('aria-pressed', 'true');
+      btn.textContent = '⏸ Dừng tự động';
+      btn.classList.add('active-run');
+    }
+    // Show left step info panel automatically so user can follow each step
+    const card = document.getElementById('context-info-card');
+    if (card && card.classList.contains('hidden')) {
+      card.classList.remove('hidden');
+      const infoBtn = document.getElementById('btn-assembly-step-info');
+      infoBtn?.setAttribute('aria-pressed', 'true');
+      infoBtn?.classList.add('primary');
+    }
+    if (this.activeAssemblyStep >= 7) {
+      this.setAssemblyStep(1, true);
+    }
+    this.autoAssemblyTimer = window.setInterval(() => {
+      if (this.mode !== 'assembly') {
+        this.stopAutoAssembly();
+        return;
+      }
+      if (this.activeAssemblyStep >= 7) {
+        this.stopAutoAssembly();
+        return;
+      }
+      this.setAssemblyStep(this.activeAssemblyStep + 1, true);
+    }, 1800);
+  }
+
+  private stopAutoAssembly(): void {
+    if (this.autoAssemblyTimer !== null) {
+      window.clearInterval(this.autoAssemblyTimer);
+      this.autoAssemblyTimer = null;
+    }
+    const btn = document.getElementById('btn-assembly-auto-play');
+    if (btn) {
+      btn.setAttribute('aria-pressed', 'false');
+      btn.textContent = '▶ Lắp ráp tự động';
+      btn.classList.remove('active-run');
     }
   }
 
@@ -2393,12 +2954,6 @@ class JetBotWebApp {
         return this.arenaAutopilot.drive(this.pose, this.obstacles, dt);
       }
       this.arenaAutopilot.reset();
-    }
-
-    // Simulated 80% load in Telemetry Mode
-    if (this.mode === 'telemetry' && this.simulatedLoadActive) {
-      throttle = 0.8;
-      steering = 0;
     }
 
     return {
@@ -2938,7 +3493,64 @@ class JetBotWebApp {
     const summaryEl = document.getElementById('maze-dock-summary');
     if (summaryEl) {
       const doneRuns = st.runHistory.filter((r) => r.success).length;
-      summaryEl.textContent = `Lượt đạt: ${doneRuns}/${st.totalRuns} · Tag: ${st.completedTagsInRun}/4 · Va chạm: ${st.collisionsInRun} · Vạch đỏ: ${st.redLineCrossingsInRun}`;
+      const themeNames: Record<MazeTheme, string> = {
+        lab: 'Phòng TN',
+        classroom: 'Lớp học',
+        bedroom: 'Phòng ngủ',
+      };
+      const themeName = themeNames[this.mazeScene.getTheme()] ?? 'Phòng TN';
+      summaryEl.textContent = `${themeName} · Đạt: ${doneRuns}/${st.totalRuns} · Tag: ${st.completedTagsInRun}/4 · Va chạm: ${st.collisionsInRun} · Vạch đỏ: ${st.redLineCrossingsInRun}`;
+    }
+
+    // Live AprilTag / LIDAR verification check indicators
+    const tagCheckEl = document.getElementById('at-check-tag');
+    if (tagCheckEl) {
+      if (ts.seen && ts.tag_id !== null) {
+        const err = Math.abs(ts.z_m - 0.8);
+        const within = err <= 0.1;
+        tagCheckEl.textContent = `ID ${ts.tag_id} · z=${ts.z_m.toFixed(2)}m${within ? ' (ĐẠT ≤0.10)' : ''}`;
+        tagCheckEl.classList.toggle('ok', within);
+        tagCheckEl.classList.toggle('warn', !within && ts.z_m < 0.25);
+      } else {
+        tagCheckEl.textContent = '0.80 m ± 0.10 m';
+        tagCheckEl.classList.remove('ok', 'warn');
+      }
+    }
+
+    const obsCheckEl = document.getElementById('at-check-lidar');
+    if (obsCheckEl) {
+      if (lid.obstacleStop) {
+        obsCheckEl.textContent = `${lid.frontMinM.toFixed(2)}m ≤ 0.50m (DỪNG)`;
+        obsCheckEl.classList.add('warn');
+        obsCheckEl.classList.remove('ok');
+      } else {
+        obsCheckEl.textContent = `An toàn (${lid.frontMinM.toFixed(2)}m)`;
+        obsCheckEl.classList.add('ok');
+        obsCheckEl.classList.remove('warn');
+      }
+    }
+
+    // Live 3-run verification history log
+    const historyEl = document.getElementById('at-run-history-list');
+    if (historyEl) {
+      const rows: string[] = [];
+      for (let i = 1; i <= 3; i++) {
+        const rec = st.runHistory.find((r) => r.runIndex === i);
+        if (rec) {
+          rows.push(
+            `<div class="at-run-item ${rec.success ? 'pass' : 'fail'}"><span>Lượt ${i}</span><span>${rec.completedTags}/4 tag · ${rec.collisions} vc · ${rec.redLineCrossings} vđ</span><strong>${rec.success ? 'ĐẠT' : 'CHƯA'}</strong></div>`
+          );
+        } else if (st.running && st.currentRun === i) {
+          rows.push(
+            `<div class="at-run-item active"><span>Lượt ${i}</span><span>${st.completedTagsInRun}/4 tag · ${st.collisionsInRun} vc · ${st.redLineCrossingsInRun} vđ</span><strong>ĐANG CHẠY</strong></div>`
+          );
+        } else {
+          rows.push(
+            `<div class="at-run-item pending"><span>Lượt ${i}</span><span>Chưa chạy</span><strong>—</strong></div>`
+          );
+        }
+      }
+      historyEl.innerHTML = rows.join('');
     }
   }
 
@@ -3088,14 +3700,11 @@ class JetBotWebApp {
       return;
     }
 
-    if (
-      this.mode === 'simulator' ||
-      (this.mode === 'telemetry' && this.simulatedLoadActive)
-    ) {
+    if (this.mode === 'simulator') {
       const prevX = this.pose.x;
       const prevZ = this.pose.z;
 
-      if (this.mode === 'simulator' && this.codeExecutor.running) {
+      if (this.codeExecutor.running) {
         // Cancel code execution if user grabs manual keyboard/gamepad controls
         if (
           Math.abs(driveInput.throttle) > 0.05 ||
@@ -3116,20 +3725,15 @@ class JetBotWebApp {
           this.pose,
           driveInput,
           dt,
-          this.mode === 'simulator' ? this.obstacles : []
+          this.obstacles
         );
         this.pose = result.pose;
-        if (result.collided && driveInput.throttle !== 0 && this.mode === 'simulator') {
+        if (result.collided && driveInput.throttle !== 0) {
           this.arenaAutopilot.reset();
         }
       }
 
-      if (this.mode === 'telemetry') {
-        // Keep robot stationary on pedestal during telemetry load test while spinning wheels
-        this.pose.x = 0;
-        this.pose.z = 0;
-        this.pose.heading = 0;
-      } else if (this.mode === 'simulator' && this.simCameraPreset === 'cam4') {
+      if (this.simCameraPreset === 'cam4') {
         // CAM 4: Rover Chase View smoothly tracks behind the robot's heading
         const chaseX = this.pose.x - Math.sin(this.pose.heading) * 4.8;
         const chaseZ = this.pose.z - Math.cos(this.pose.heading) * 4.8;
@@ -3148,6 +3752,11 @@ class JetBotWebApp {
   }
 
   private updateHotspotScreenProjections(): void {
+    // Numbered pins are intentionally disabled in Showroom (replaced by hover emissive highlight)
+    return;
+  }
+
+  private _unusedKeepProjHelper(): void {
     if (this.mode !== 'showroom') return;
     const halfW = window.innerWidth / 2;
     const halfH = window.innerHeight / 2;
@@ -3184,45 +3793,6 @@ class JetBotWebApp {
     el.textContent = this.selectedSimObstacle
       ? `${base} · Đang chọn vật cản (Kéo di chuyển · R xoay 90° · Del xóa)`
       : `${base} · Kéo vật cản trên sàn để di chuyển`;
-  }
-
-  private updateTelemetryDom(telemetry: ReturnType<typeof computeTelemetry>): void {
-    const batPct = document.getElementById('tele-bat-pct');
-    if (!batPct) return;
-    batPct.textContent = `${telemetry.batteryPercent}%`;
-    document.getElementById('tele-bat-volt')!.textContent =
-      telemetry.batteryVoltage.toFixed(2);
-    document.getElementById('tele-bat-bar')!.style.width =
-      `${telemetry.batteryPercent}%`;
-    document.getElementById('tele-cells-text')!.textContent =
-      `Cell 1: ${telemetry.cellVoltages[0].toFixed(2)}V · Cell 2: ${telemetry.cellVoltages[1].toFixed(2)}V · Cell 3: ${telemetry.cellVoltages[2].toFixed(2)}V | Dòng: ${telemetry.currentDrawAmps.toFixed(2)}A (${telemetry.powerWatts.toFixed(1)}W)`;
-
-    document.getElementById('tele-left-rpm')!.innerHTML =
-      `${telemetry.leftRpm} <small>RPM</small>`;
-    document.getElementById('tele-right-rpm')!.innerHTML =
-      `${telemetry.rightRpm} <small>RPM</small>`;
-    document.getElementById('tele-vel-text')!.textContent =
-      `Vận tốc dài: ${this.pose.linearVelocity.toFixed(2)} m/s · Góc lái: ${this.pose.angularVelocity.toFixed(2)} rad/s · PID Closed-Loop`;
-
-    document.getElementById('tele-lidar-hz')!.textContent =
-      `${telemetry.lidarHz} Hz`;
-    document.getElementById('tele-lidar-angle')!.textContent =
-      `${telemetry.lidarAngleDeg}°`;
-    document.getElementById('tele-cpu-temp')!.textContent =
-      `${telemetry.cpuTempC.toFixed(1)}°C`;
-    document.getElementById('tele-gpu-text')!.textContent =
-      `Tải GPU Maxwell (128-core): ${telemetry.gpuLoadPercent}% · Quạt PWM: ${this.powerOn ? 2450 : 0} RPM`;
-
-    const oledDom = document.getElementById('virtual-oled-dom')!;
-    if (!this.powerOn) {
-      oledDom.innerHTML = `<div class="oled-line">SYSTEM POWER OFF</div><div class="oled-line">SWITCH ON TO BOOT</div><div class="oled-line">12.6V DC STANDBY</div>`;
-    } else {
-      oledDom.innerHTML = `
-        <div class="oled-line">IP: ${telemetry.ipAddress}</div>
-        <div class="oled-line green">BAT: ${telemetry.batteryVoltage.toFixed(2)}V (${telemetry.batteryPercent}%)</div>
-        <div class="oled-line cyan">ROS: ${telemetry.rosStatus} | ${telemetry.powerWatts.toFixed(1)}W</div>
-      `;
-    }
   }
 
   private renderQuadSplitView(): void {
@@ -3337,7 +3907,7 @@ class JetBotWebApp {
         }
       }
 
-      // Update 3D OLED CanvasTexture & Mode 4 Telemetry Dashboard at ~10Hz
+      // Update 3D OLED CanvasTexture at ~10Hz
       if (this.frameCounter % 6 === 0) {
         const telemetry = computeTelemetry(
           this.pose,
@@ -3346,9 +3916,6 @@ class JetBotWebApp {
           this.elapsedTotal
         );
         this.jetbot.updateOledScreen(telemetry);
-        if (this.mode === 'telemetry') {
-          this.updateTelemetryDom(telemetry);
-        }
       }
 
       this.controls.update();
