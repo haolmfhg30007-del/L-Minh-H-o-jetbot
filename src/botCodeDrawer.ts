@@ -48,6 +48,20 @@ repeat(5) {
   left(144)
 }`;
 
+export const CODE_PRESET_HAND_GESTURE = `# Mẫu đồng bộ cử chỉ tay (hook: window.onHandGestureCommand)
+# FORWARD (Trỏ+Út) -> forward(0.6)
+# BACKWARD (Chữ L đứng) -> backward(0.4)
+# TURN_LEFT (Chữ L trái) -> left(90)
+# TURN_RIGHT (Chữ L phải) -> right(90)
+clear()
+color("#eab308")
+pen_down()
+forward(0.6)
+left(90)
+forward(0.4)
+right(90)
+backward(0.4)`;
+
 const MAX_EXPANDED_COMMANDS = 400;
 const MAX_REPEAT_COUNT = 50;
 const MAX_REPEAT_DEPTH = 16;

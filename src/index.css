@@ -2358,7 +2358,8 @@ body[data-mode='assembly'] #bottom-dock-wrapper:not(.collapsed) {
   width: min(1220px, calc(100vw - 32px));
 }
 
-body[data-mode='apriltag'] #bottom-dock-wrapper:not(.collapsed) {
+body[data-mode='apriltag'] #bottom-dock-wrapper:not(.collapsed),
+body[data-mode='hand'] #bottom-dock-wrapper:not(.collapsed) {
   width: min(1160px, calc(100vw - 32px));
 }
 
@@ -2924,6 +2925,432 @@ body[data-mode='simulator'] #code-drawer-panel {
   gap: 6px;
 }
 
+.code-preset-btns.hand-aware {
+  grid-template-columns: repeat(2, 1fr);
+}
+
+/* ============================================================================
+   MODE 5 CAMERA HAND GESTURE CONTROL PANEL (WHITE & YELLOW THEME)
+   ============================================================================ */
+
+#hand-camera-panel {
+  position: fixed;
+  top: 70px;
+  left: var(--space-4);
+  right: auto;
+  width: 392px;
+  max-width: calc(50vw - 24px);
+  max-height: calc(100vh - 156px);
+  overflow-y: auto;
+  padding: 12px;
+  z-index: 18;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+#hand-gesture-panel {
+  position: fixed;
+  top: 70px;
+  right: var(--space-4);
+  left: auto;
+  width: 326px;
+  max-height: calc(100vh - 156px);
+  overflow-y: auto;
+  padding: 12px;
+  z-index: 18;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.hand-panel-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.hand-title-wrap {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.hand-panel-title {
+  font-family: var(--font-display);
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--text-primary);
+  line-height: 1.25;
+}
+
+.hand-panel-sub {
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
+.hand-gesture-badge {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  padding: 3px 8px;
+  border-radius: var(--radius-sm);
+  white-space: nowrap;
+  flex-shrink: 0;
+  border: 1px solid transparent;
+}
+
+.hand-gesture-badge.forward {
+  background: #dcfce7;
+  border-color: #16a34a;
+  color: #166534;
+}
+
+.hand-gesture-badge.backward {
+  background: #e0f2fe;
+  border-color: #0284c7;
+  color: #075985;
+}
+
+.hand-gesture-badge.turn_left,
+.hand-gesture-badge.turn_right {
+  background: #fef9c3;
+  border-color: #ca8a04;
+  color: #854d0e;
+}
+
+.hand-gesture-badge.stop {
+  background: #fee2e2;
+  border-color: #dc2626;
+  color: #991b1b;
+}
+
+.hand-gesture-badge.spin {
+  background: #f3e8ff;
+  border-color: #9333ea;
+  color: #6b21a8;
+}
+
+.hand-camera-box {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  background: #0f172a;
+  border: 1.5px solid var(--border-medium);
+}
+
+.hand-video {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+  width: 1px;
+  height: 1px;
+  left: 0;
+  top: 0;
+}
+
+.hand-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.hand-cam-hud-top {
+  position: absolute;
+  top: 7px;
+  left: 7px;
+  right: 7px;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  pointer-events: none;
+}
+
+.hand-cam-hud-right {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.hand-cam-pill {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  padding: 4px 7px;
+  border-radius: 5px;
+  background: rgba(2, 6, 23, 0.84);
+  color: #f8fafc;
+  border: 1px solid rgba(148, 163, 184, 0.45);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.hand-cam-pill.cmd.forward {
+  border-color: #22c55e;
+  color: #86efac;
+}
+
+.hand-cam-pill.cmd.backward {
+  border-color: #38bdf8;
+  color: #bae6fd;
+}
+
+.hand-cam-pill.cmd.turn_left,
+.hand-cam-pill.cmd.turn_right {
+  border-color: #facc15;
+  color: #fef08a;
+}
+
+.hand-cam-pill.cmd.stop {
+  border-color: #ef4444;
+  color: #fca5a5;
+}
+
+.hand-cam-pill.cmd.spin {
+  border-color: #c084fc;
+  color: #e9d5ff;
+}
+
+.hand-cam-pill.fps {
+  border-color: rgba(6, 182, 212, 0.7);
+  color: #67e8f9;
+}
+
+.hand-cam-pill.state.on {
+  border-color: #22c55e;
+  color: #86efac;
+}
+
+.hand-cam-pill.state.sim {
+  border-color: #facc15;
+  color: #fef08a;
+}
+
+.hand-cam-pill.state.off {
+  border-color: #ef4444;
+  color: #fca5a5;
+}
+
+.hand-camera-notice {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 36px 14px 14px;
+  background: rgba(15, 23, 42, 0.86);
+  color: #f8fafc;
+  font-size: 11.5px;
+  line-height: 1.48;
+  pointer-events: none;
+}
+
+.hand-camera-notice strong {
+  color: #facc15;
+}
+
+.hand-metrics-row {
+  display: grid;
+  grid-template-columns: 0.7fr 0.85fr 1.25fr;
+  gap: 6px;
+}
+
+.hand-metric-box {
+  background: var(--surface-recessed);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  padding: 5px 7px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.hand-metric-key {
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+.hand-metric-val {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.hand-controls-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.hand-controls-grid .ctrl-pill {
+  height: 30px;
+  padding: 0 8px;
+  font-size: 11.5px;
+}
+
+.hand-camera-select {
+  height: 30px;
+  width: 100%;
+  min-width: 0;
+  font-size: 11.5px;
+}
+
+.hand-section-label {
+  font-family: var(--font-display);
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--accent-ink);
+  letter-spacing: 0.015em;
+}
+
+.hand-sim-box,
+.hand-priority-box,
+.hand-legend-box,
+.hand-log-box {
+  background: var(--surface-recessed);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  padding: 7px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.hand-sim-btns {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.hand-sim-btn {
+  height: 30px;
+  padding: 0 3px;
+  border-radius: var(--radius-sm);
+  background: #ffffff;
+  border: 1px solid var(--border-medium);
+  color: var(--text-primary);
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  transition: background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
+}
+
+.hand-sim-btn:hover {
+  background: #fef9c3;
+  border-color: var(--accent-border);
+}
+
+.hand-sim-btn.active {
+  background: var(--accent-bright);
+  border-color: #ca8a04;
+  color: #0f172a;
+  font-weight: 700;
+}
+
+.hand-priority-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.hand-estop-btn {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: var(--radius-sm);
+  background: #dc2626;
+  border: 1px solid #991b1b;
+  color: #ffffff;
+  font-family: var(--font-display);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.hand-estop-btn:hover {
+  background: #b91c1c;
+}
+
+.hand-priority-group {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.hand-priority-group .mini-pill {
+  padding: 0 4px;
+  font-size: 10.5px;
+  background: #ffffff;
+}
+
+.hand-priority-group .mini-pill.active {
+  background: var(--accent-bright);
+  border-color: #ca8a04;
+  color: #0f172a;
+  font-weight: 700;
+}
+
+.hand-legend-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.hand-legend-row strong {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-primary);
+}
+
+.hand-command-log {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  max-height: 92px;
+  overflow-y: auto;
+}
+
+.hand-log-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  padding: 2.5px 6px;
+  border-radius: var(--radius-sm);
+  background: #ffffff;
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+}
+
+.hand-log-item strong {
+  color: var(--text-primary);
+}
+
 .code-drawer-body {
   display: flex;
   flex-direction: column;
@@ -3174,6 +3601,8 @@ body.hud-hidden #apriltag-hud-cluster,
 body.hud-hidden #code-drawer-panel,
 body.hud-hidden #sensor-pip-cluster,
 body.hud-hidden #gamepad-widget,
+body.hud-hidden #hand-camera-panel,
+body.hud-hidden #hand-gesture-panel,
 body.hud-hidden #sim-obstacle-customizer,
 body.hud-hidden #context-info-card,
 body.hud-hidden #hotspots-layer,

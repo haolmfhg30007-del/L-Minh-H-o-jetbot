@@ -43,14 +43,30 @@ import {
   CODE_PRESET_SQUARE,
   CODE_PRESET_TRIANGLE,
   CODE_PRESET_STAR,
+  CODE_PRESET_HAND_GESTURE,
 } from './botCodeDrawer';
 import {
   buildWarehouseArena,
   type WarehouseArenaHandles,
   type WarehouseObstacleKind,
 } from './warehouseArena';
+import {
+  HandGestureCameraService,
+  GestureDebouncer,
+  HAND_GESTURE_META,
+  HAND_DEBOUNCE_MS,
+  HAND_LOST_STOP_MS,
+  classifyHandGesture,
+  buildSimulatedHandLandmarks,
+  drawHandOverlay,
+  type HandGestureCommand,
+  type ControlSourcePriority,
+  type HandGesturePayload,
+  type HandGestureOverride,
+  type HandLandmark,
+} from './handGestureController';
 
-type AppMode = 'showroom' | 'assembly' | 'simulator' | 'apriltag';
+type AppMode = 'showroom' | 'assembly' | 'simulator' | 'apriltag' | 'hand';
 type SimCameraPreset = 'cam1' | 'cam2' | 'cam3' | 'cam4' | 'quad';
 
 /**
@@ -246,6 +262,46 @@ class JetBotWebApp {
     y: 0,
     active: false,
   };
+
+  // Mode 5: Camera Hand Gesture Control
+  private readonly handService = new HandGestureCameraService();
+  private readonly handDebouncer = new GestureDebouncer(HAND_DEBOUNCE_MS);
+  private handSkeletonVisible = true;
+  private handSimulatedGesture: HandGestureCommand = 'STOP';
+  private handCurrentPayload: HandGesturePayload = {
+    command: 'STOP',
+    rawCommand: 'STOP',
+    confidence: 0,
+    linearV: 0,
+    angularOmega: 0,
+    leftWheelNorm: 0,
+    rightWheelNorm: 0,
+    throttle: 0,
+    steering: 0,
+    indexAngleDeg: 0,
+    source: 'simulated',
+    timestamp: 0,
+  };
+  private handLastLandmarks: HandLandmark[] | null = null;
+  private handLastSeenMs = 0;
+  private handSafetyBlockedReason: string | null = null;
+  private handCameraStarting = false;
+  private handCommandLog: Array<{
+    time: string;
+    cmd: HandGestureCommand;
+    l: number;
+    r: number;
+    src: string;
+  }> = [];
+  private controlPriority: ControlSourcePriority = 'hand';
+  private handOverrideHook:
+    | ((payload: HandGesturePayload) => HandGestureOverride | void)
+    | null = null;
+  private handEstopLatched = false;
+  private handSimLastFrameTs = 0;
+  private handSimFps = 0;
+  private handLastLoggedCmd: HandGestureCommand | null = null;
+  private handLastUiSyncTs = 0;
 
   constructor() {
     this.lidarDistances = new Float32Array(this.lidarRaysCount).fill(8.0);
@@ -1314,7 +1370,7 @@ class JetBotWebApp {
       customColor
     );
     newGroup.position.set(oldX, 0, oldZ);
-    newGroup.visible = this.mode === 'simulator';
+    newGroup.visible = this.mode === 'simulator' || this.mode === 'hand';
     newGroup.userData.obstacleId = obs.id;
     this.arenaGroup.add(newGroup);
     this.obstacleMeshes.push(newGroup);
@@ -1462,7 +1518,7 @@ class JetBotWebApp {
       customColor
     );
     propGroup.position.set(x, 0, z);
-    propGroup.visible = this.mode === 'simulator';
+    propGroup.visible = this.mode === 'simulator' || this.mode === 'hand';
     propGroup.userData.obstacleId = id;
     this.arenaGroup.add(propGroup);
     this.obstacleMeshes.push(propGroup);
@@ -1847,6 +1903,7 @@ class JetBotWebApp {
       ['square', CODE_PRESET_SQUARE, 'Hình vuông'],
       ['triangle', CODE_PRESET_TRIANGLE, 'Hình tam giác'],
       ['star', CODE_PRESET_STAR, 'Ngôi sao'],
+      ['hand', CODE_PRESET_HAND_GESTURE, 'Cử chỉ tay'],
     ]) {
       document.getElementById(`btn-code-preset-${id}`)?.addEventListener('click', () => {
         codeInput.value = source;
@@ -1927,6 +1984,10 @@ class JetBotWebApp {
     } else {
       this.autopilotEnabled = false;
       this.syncAutopilotBtn();
+      if (this.mode === 'hand') {
+        this.handEstopLatched = false;
+        this.setControlPriority('code');
+      }
     }
 
     this.codeExecutor.start(parsed.commands, this.pose, activeMode);
@@ -2079,7 +2140,9 @@ class JetBotWebApp {
       lidarScanBtn.setAttribute('aria-pressed', String(this.lidarScanEnabled));
       lidarScanBtn.textContent = `Tia laser Lidar 360°: ${this.lidarScanEnabled ? 'BẬT' : 'TẮT'}`;
       lidarScanBtn.classList.toggle('primary', this.lidarScanEnabled);
-      this.setLidarVisualsVisible(this.mode === 'simulator' && this.lidarScanEnabled && this.powerOn);
+      this.setLidarVisualsVisible(
+        (this.mode === 'simulator' || this.mode === 'hand') && this.lidarScanEnabled && this.powerOn
+      );
     });
 
     document.getElementById('btn-toggle-autopilot')?.addEventListener('click', () => {
@@ -2147,7 +2210,8 @@ class JetBotWebApp {
       flagsBtn.textContent = `Cờ chỉ dẫn: ${this.guideFlagsVisible ? 'BẬT' : 'TẮT'}`;
       flagsBtn.classList.toggle('primary', this.guideFlagsVisible);
       if (this.guideFlagsGroup) {
-        this.guideFlagsGroup.visible = this.mode === 'simulator' && this.guideFlagsVisible;
+        this.guideFlagsGroup.visible =
+          (this.mode === 'simulator' || this.mode === 'hand') && this.guideFlagsVisible;
       }
     });
 
@@ -2258,6 +2322,10 @@ class JetBotWebApp {
         if (preset) this.setSimCameraPreset(preset, true);
       });
     });
+
+    // Mode 5: Camera Hand Gesture Control UI
+    this.initHandGestureUI();
+    window.addEventListener('beforeunload', () => this.handService.dispose());
   }
 
   private setSimCameraPreset(preset: SimCameraPreset, animate = true): void {
@@ -2305,7 +2373,7 @@ class JetBotWebApp {
   private applySceneLightingForMode(mode: AppMode): void {
     const contactMat = this.contactShadow.material as THREE.MeshBasicMaterial;
 
-    if (mode === 'simulator') {
+    if (mode === 'simulator' || mode === 'hand') {
       // Bright daylight proving-ground lighting covering entire 28x28 arena
       this.scene.background = new THREE.Color(0xeaf0f6);
       this.scene.fog = new THREE.FogExp2(0xeaf0f6, 0.0085);
@@ -2648,6 +2716,15 @@ class JetBotWebApp {
       const custBtn = document.getElementById('btn-toggle-obs-customizer');
       custBtn?.setAttribute('aria-pressed', 'false');
       custBtn?.classList.remove('primary');
+    } else if (prevMode === 'hand' && nextMode !== 'hand') {
+      this.stopHandCamera();
+      this.handService.status.simulatedMode = false;
+      this.handDebouncer.reset();
+      this.handEstopLatched = false;
+      this.codeExecutor.stop();
+      this.codeExecutor.clearTrail();
+      this.handLastLandmarks = null;
+      this.syncHandGestureUI();
     }
 
     // Update top nav active state
@@ -2660,6 +2737,7 @@ class JetBotWebApp {
     document.getElementById('dock-mode-assembly')?.classList.toggle('hidden', nextMode !== 'assembly');
     document.getElementById('dock-mode-simulator')?.classList.toggle('hidden', nextMode !== 'simulator');
     document.getElementById('dock-mode-apriltag')?.classList.toggle('hidden', nextMode !== 'apriltag');
+    document.getElementById('dock-mode-hand')?.classList.toggle('hidden', nextMode !== 'hand');
 
     this.setDockCollapsed(false);
 
@@ -2669,17 +2747,22 @@ class JetBotWebApp {
     document.getElementById('sensor-pip-cluster')?.classList.toggle('hidden', nextMode !== 'simulator');
     document.getElementById('gamepad-widget')?.classList.toggle('hidden', nextMode !== 'simulator');
     document.getElementById('apriltag-hud-cluster')?.classList.toggle('hidden', nextMode !== 'apriltag');
+    document.getElementById('hand-camera-panel')?.classList.toggle('hidden', nextMode !== 'hand');
+    document.getElementById('hand-gesture-panel')?.classList.toggle('hidden', nextMode !== 'hand');
     document
       .getElementById('quad-cam-overlay')
       ?.classList.toggle('hidden', nextMode !== 'simulator' || this.simCameraPreset !== 'quad');
     document
       .getElementById('code-drawer-panel')
-      ?.classList.toggle('hidden', nextMode !== 'simulator' && nextMode !== 'apriltag');
+      ?.classList.toggle(
+        'hidden',
+        nextMode !== 'simulator' && nextMode !== 'apriltag'
+      );
 
     this.applySceneLightingForMode(nextMode);
 
     this.codeExecutor.trail.root.visible =
-      nextMode === 'simulator' || nextMode === 'apriltag';
+      nextMode === 'simulator' || nextMode === 'apriltag' || nextMode === 'hand';
 
     const infoCard = document.getElementById('context-info-card')!;
     if (nextMode === 'showroom') {
@@ -2732,6 +2815,26 @@ class JetBotWebApp {
       this.resetPoseToMazeStart();
       this.flyCameraTo([0, 5.15, -4.65], [0, 0.12, 0.04]);
       this.updateAprilTagHudDom();
+    } else if (nextMode === 'hand') {
+      infoCard.classList.add('hidden');
+      this.targetExplodedFactor = 0;
+      this.setAssemblyStep(7, false);
+      this.jetbot.groups.rplidarAssy.visible = true;
+      this.pose.x = 0;
+      this.pose.z = 0;
+      this.pose.heading = 0;
+      this.pose.linearVelocity = 0;
+      this.pose.angularVelocity = 0;
+      this.pose.leftRpm = 0;
+      this.pose.rightRpm = 0;
+      this.updateRobotTransform();
+      this.setArenaObstaclesVisible(true);
+      this.handEstopLatched = false;
+      this.handDebouncer.reset();
+      this.setControlPriority('hand');
+      this.flyCameraTo([-7.2, 5.4, -7.8], [0, 0.7, 0]);
+      void this.populateHandCameraList();
+      this.syncHandGestureUI();
     }
   }
 
@@ -3567,8 +3670,646 @@ class JetBotWebApp {
     }
   }
 
+  private initHandGestureUI(): void {
+    this.handService.onStreamEnded = () => {
+      this.handLastLandmarks = null;
+      this.handDebouncer.reset();
+      this.emitHandCommand('STOP', 'STOP', 0, 0, 'webcam');
+      this.syncHandGestureUI();
+    };
+    const toggleCam = () => {
+      if (this.handService.status.cameraActive) {
+        this.stopHandCamera();
+      } else {
+        void this.startHandCamera();
+      }
+    };
+    const toggleSim = () => {
+      const next = !this.handService.status.simulatedMode;
+      if (next) {
+        this.stopHandCamera();
+        this.handService.status.cameraError = null;
+        this.handService.status.simulatedMode = true;
+        this.handEstopLatched = false;
+        this.handDebouncer.force(this.handSimulatedGesture);
+        this.emitHandCommand(
+          this.handSimulatedGesture,
+          this.handSimulatedGesture,
+          0.95,
+          0,
+          'simulated'
+        );
+      } else {
+        this.handService.status.simulatedMode = false;
+        this.handLastLandmarks = null;
+        this.handSimFps = 0;
+        this.handSimLastFrameTs = 0;
+        this.handDebouncer.reset();
+        this.emitHandCommand('STOP', 'STOP', 0, 0, 'simulated');
+      }
+      this.syncHandGestureUI();
+    };
+
+    document.getElementById('btn-hand-camera-toggle')?.addEventListener('click', toggleCam);
+    document.getElementById('btn-dock-hand-cam')?.addEventListener('click', toggleCam);
+    document.getElementById('btn-hand-sim-toggle')?.addEventListener('click', toggleSim);
+    document.getElementById('btn-dock-hand-sim')?.addEventListener('click', toggleSim);
+
+    document.getElementById('hand-camera-select')?.addEventListener('change', (e) => {
+      const select = e.currentTarget as HTMLSelectElement;
+      if (this.handService.status.cameraActive) {
+        void this.startHandCamera(select.value || undefined);
+      }
+    });
+
+    const skelBtn = document.getElementById('btn-hand-skeleton-toggle');
+    skelBtn?.addEventListener('click', () => {
+      this.handSkeletonVisible = !this.handSkeletonVisible;
+      skelBtn.setAttribute('aria-pressed', String(this.handSkeletonVisible));
+      skelBtn.classList.toggle('primary', this.handSkeletonVisible);
+      skelBtn.textContent = `Khung xương: ${this.handSkeletonVisible ? 'BẬT' : 'TẮT'}`;
+    });
+
+    document.querySelectorAll<HTMLButtonElement>('[data-sim-gesture]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const g = btn.getAttribute('data-sim-gesture') as HandGestureCommand | null;
+        if (!g) return;
+        this.triggerSimulatedGesture(g);
+      });
+    });
+
+    document.querySelectorAll<HTMLButtonElement>('[data-priority-src]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const src = btn.getAttribute('data-priority-src') as ControlSourcePriority | null;
+        if (src) this.setControlPriority(src);
+      });
+    });
+
+    document.getElementById('btn-hand-estop')?.addEventListener('click', () => {
+      this.triggerEmergencyStop();
+    });
+    document.getElementById('btn-dock-hand-estop')?.addEventListener('click', () => {
+      this.triggerEmergencyStop();
+    });
+
+    document.getElementById('btn-dock-hand-reset')?.addEventListener('click', () => {
+      this.pose.x = 0;
+      this.pose.z = 0;
+      this.pose.heading = 0;
+      this.pose.linearVelocity = 0;
+      this.pose.angularVelocity = 0;
+      this.pose.leftRpm = 0;
+      this.pose.rightRpm = 0;
+      this.updateRobotTransform();
+      this.codeExecutor.clearTrail();
+      this.handEstopLatched = false;
+      this.syncHandGestureUI();
+    });
+
+    this.syncHandGestureUI();
+  }
+
+  private async populateHandCameraList(): Promise<void> {
+    const select = document.getElementById('hand-camera-select') as HTMLSelectElement | null;
+    if (!select) return;
+    const prevValue = select.value;
+    const devices = await this.handService.listCameras();
+    select.textContent = '';
+    const defaultOpt = document.createElement('option');
+    defaultOpt.value = '';
+    defaultOpt.textContent = 'Camera mặc định';
+    select.appendChild(defaultOpt);
+    devices.forEach((dev, idx) => {
+      const opt = document.createElement('option');
+      opt.value = dev.deviceId;
+      opt.textContent = dev.label || `Camera ${idx + 1}`;
+      select.appendChild(opt);
+    });
+    if (prevValue && devices.some((d) => d.deviceId === prevValue)) {
+      select.value = prevValue;
+    }
+  }
+
+  private async startHandCamera(deviceId?: string): Promise<void> {
+    if (this.handCameraStarting) return;
+    const video = document.getElementById('hand-video') as HTMLVideoElement | null;
+    if (!video) return;
+    const select = document.getElementById('hand-camera-select') as HTMLSelectElement | null;
+    const targetDevice = deviceId ?? (select?.value || undefined);
+
+    this.handCameraStarting = true;
+    this.handService.status.simulatedMode = false;
+    this.handEstopLatched = false;
+    this.handSafetyBlockedReason = null;
+    this.handDebouncer.reset();
+    try {
+      const res = await this.handService.startCamera(video, targetDevice);
+      if (res.ok) {
+        this.handLastSeenMs = performance.now();
+        await this.populateHandCameraList();
+      } else {
+        this.emitHandCommand('STOP', 'STOP', 0, 0, 'webcam');
+      }
+    } finally {
+      this.handCameraStarting = false;
+      this.syncHandGestureUI();
+    }
+  }
+
+  private stopHandCamera(): void {
+    const video = document.getElementById('hand-video') as HTMLVideoElement | null;
+    this.handService.stopCamera(video);
+    this.handLastLandmarks = null;
+    if (!this.handService.status.simulatedMode) {
+      this.emitHandCommand('STOP', 'STOP', 0, 0, 'webcam');
+    }
+    this.syncHandGestureUI();
+  }
+
+  private setControlPriority(src: ControlSourcePriority): void {
+    this.controlPriority = src;
+    if (src !== 'code' && this.codeExecutor.running) {
+      this.codeExecutor.stop(`Chuyển ưu tiên sang ${src}`);
+    }
+    if (src !== 'manual') {
+      this.heldKeys.clear();
+      this.virtualDrive.throttle = 0;
+      this.virtualDrive.steering = 0;
+    }
+    if (src === 'hand' || src === 'manual' || src === 'code') {
+      this.handEstopLatched = false;
+    }
+    this.syncHandGestureUI();
+  }
+
+  private triggerSimulatedGesture(gesture: HandGestureCommand): void {
+    this.handSimulatedGesture = gesture;
+    this.handEstopLatched = false;
+    if (!this.handService.status.simulatedMode) {
+      this.stopHandCamera();
+      this.handService.status.cameraError = null;
+      this.handService.status.simulatedMode = true;
+    }
+    this.handDebouncer.force(gesture);
+    const lm = buildSimulatedHandLandmarks(gesture, performance.now() / 1000);
+    const cls = classifyHandGesture(lm, false);
+    this.handLastLandmarks = lm;
+    this.emitHandCommand(gesture, cls.command, cls.confidence, cls.indexAngleDeg, 'simulated');
+    this.syncHandGestureUI();
+  }
+
+  private triggerEmergencyStop(): void {
+    this.handEstopLatched = true;
+    this.codeExecutor.stop('DỪNG KHẨN CẤP');
+    this.mazeNavigator.stop();
+    this.autopilotEnabled = false;
+    this.syncAutopilotBtn();
+    this.heldKeys.clear();
+    this.virtualDrive.throttle = 0;
+    this.virtualDrive.steering = 0;
+    this.pose.leftRpm = 0;
+    this.pose.rightRpm = 0;
+    this.pose.linearVelocity = 0;
+    this.pose.angularVelocity = 0;
+    this.handSimulatedGesture = 'STOP';
+    this.handDebouncer.force('STOP');
+    this.emitHandCommand('STOP', 'STOP', 1, 0, 'emergency');
+    this.syncHandGestureUI();
+  }
+
+  private emitHandCommand(
+    cmd: HandGestureCommand,
+    rawCommand: HandGestureCommand,
+    confidence: number,
+    indexAngleDeg: number,
+    source: 'webcam' | 'simulated' | 'emergency'
+  ): void {
+    const baseMeta = HAND_GESTURE_META[cmd];
+    let payload: HandGesturePayload = {
+      command: cmd,
+      rawCommand,
+      confidence,
+      linearV: baseMeta.linearV,
+      angularOmega: baseMeta.angularOmega,
+      leftWheelNorm: baseMeta.leftWheelNorm,
+      rightWheelNorm: baseMeta.rightWheelNorm,
+      throttle: baseMeta.throttle,
+      steering: baseMeta.steering,
+      indexAngleDeg,
+      source,
+      timestamp: Date.now(),
+    };
+
+    if (source !== 'emergency') {
+      const w = window as unknown as {
+        onHandGestureCommand?: (p: HandGesturePayload) => HandGestureOverride | void;
+      };
+      const applyOverride = (ov: HandGestureOverride | void) => {
+        if (!ov || typeof ov !== 'object') return;
+        if (ov.cancel) {
+          payload = {
+            ...payload,
+            command: 'STOP',
+            linearV: 0,
+            angularOmega: 0,
+            throttle: 0,
+            steering: 0,
+            leftWheelNorm: 0,
+            rightWheelNorm: 0,
+          };
+          return;
+        }
+        if (ov.command && HAND_GESTURE_META[ov.command]) {
+          const ovMeta = HAND_GESTURE_META[ov.command];
+          payload = {
+            ...payload,
+            command: ov.command,
+            linearV: ovMeta.linearV,
+            angularOmega: ovMeta.angularOmega,
+            throttle: ovMeta.throttle,
+            steering: ovMeta.steering,
+            leftWheelNorm: ovMeta.leftWheelNorm,
+            rightWheelNorm: ovMeta.rightWheelNorm,
+          };
+        }
+        if (typeof ov.throttle === 'number' && Number.isFinite(ov.throttle)) {
+          payload.throttle = Math.max(-1, Math.min(1, ov.throttle));
+        }
+        if (typeof ov.steering === 'number' && Number.isFinite(ov.steering)) {
+          payload.steering = Math.max(-1, Math.min(1, ov.steering));
+        }
+        if (typeof ov.throttle === 'number' || typeof ov.steering === 'number') {
+          payload.leftWheelNorm = Math.max(-1, Math.min(1, payload.throttle + payload.steering));
+          payload.rightWheelNorm = Math.max(-1, Math.min(1, payload.throttle - payload.steering));
+        }
+      };
+      try {
+        applyOverride(this.handOverrideHook?.(payload));
+        applyOverride(w.onHandGestureCommand?.(payload));
+      } catch {
+        // Isolate user hook exceptions so the simulator never crashes
+      }
+    }
+
+    this.handCurrentPayload = payload;
+
+    const shouldLog =
+      source === 'emergency' ||
+      this.handLastLoggedCmd !== payload.command;
+    if (shouldLog) {
+      this.handLastLoggedCmd = payload.command;
+      const now = new Date();
+      const timeStr = `${String(now.getHours()).padStart(2, '0')}:${String(
+        now.getMinutes()
+      ).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}`;
+      const srcLabel =
+        source === 'emergency' ? 'E-STOP' : source === 'webcam' ? 'CAM' : 'SIM';
+      this.handCommandLog.unshift({
+        time: timeStr,
+        cmd: payload.command,
+        l: payload.leftWheelNorm,
+        r: payload.rightWheelNorm,
+        src: srcLabel,
+      });
+      if (this.handCommandLog.length > 6) {
+        this.handCommandLog.length = 6;
+      }
+      this.renderHandCommandLog();
+    }
+  }
+
+  private renderHandCommandLog(): void {
+    const logEl = document.getElementById('hand-command-log');
+    if (!logEl) return;
+    logEl.textContent = '';
+    if (this.handCommandLog.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'hand-log-item';
+      empty.textContent = 'Chưa có lệnh cử chỉ nào';
+      logEl.appendChild(empty);
+      return;
+    }
+    for (const entry of this.handCommandLog) {
+      const row = document.createElement('div');
+      row.className = 'hand-log-item';
+      const meta = HAND_GESTURE_META[entry.cmd];
+      const left = document.createElement('span');
+      const strong = document.createElement('strong');
+      strong.textContent = `${meta.arrow} ${entry.cmd}`;
+      left.appendChild(strong);
+      left.appendChild(document.createTextNode(` · ${entry.src}`));
+      const right = document.createElement('span');
+      right.textContent = `${entry.l.toFixed(2)}/${entry.r.toFixed(2)} · ${entry.time}`;
+      row.appendChild(left);
+      row.appendChild(right);
+      logEl.appendChild(row);
+    }
+  }
+
+  private updateHandGestureFrame(nowMs: number): void {
+    const canvas = document.getElementById('hand-canvas') as HTMLCanvasElement | null;
+    const video = document.getElementById('hand-video') as HTMLVideoElement | null;
+    const ctx = canvas?.getContext('2d') ?? null;
+
+    if (this.handService.status.simulatedMode) {
+      if (this.handSimLastFrameTs > 0) {
+        const dtMs = nowMs - this.handSimLastFrameTs;
+        if (dtMs > 0 && dtMs < 500) {
+          this.handSimFps = Math.round(1000 / dtMs);
+        }
+      }
+      this.handSimLastFrameTs = nowMs;
+      const lm = buildSimulatedHandLandmarks(this.handSimulatedGesture, nowMs / 1000);
+      const cls = classifyHandGesture(lm, false);
+      const stable = this.handDebouncer.push(cls.command, nowMs);
+      this.handLastLandmarks = lm;
+
+      if (!this.handEstopLatched) {
+        if (
+          stable !== this.handCurrentPayload.command ||
+          Math.abs(cls.confidence - this.handCurrentPayload.confidence) >= 0.05 ||
+          this.handCurrentPayload.source !== 'simulated'
+        ) {
+          this.emitHandCommand(stable, cls.command, cls.confidence, cls.indexAngleDeg, 'simulated');
+        }
+      }
+
+      if (ctx && canvas) {
+        if (canvas.width !== 640 || canvas.height !== 480) {
+          canvas.width = 640;
+          canvas.height = 480;
+        }
+        const w = canvas.width;
+        const h = canvas.height;
+        ctx.fillStyle = '#0f172a';
+        ctx.fillRect(0, 0, w, h);
+        ctx.strokeStyle = 'rgba(250, 204, 21, 0.14)';
+        ctx.lineWidth = 1;
+        for (let gx = 0; gx <= w; gx += 32) {
+          ctx.beginPath();
+          ctx.moveTo(gx, 0);
+          ctx.lineTo(gx, h);
+          ctx.stroke();
+        }
+        for (let gy = 0; gy <= h; gy += 32) {
+          ctx.beginPath();
+          ctx.moveTo(0, gy);
+          ctx.lineTo(w, gy);
+          ctx.stroke();
+        }
+        drawHandOverlay(
+          ctx,
+          w,
+          h,
+          lm,
+          this.handCurrentPayload.command,
+          this.handSkeletonVisible,
+          false,
+          this.handCurrentPayload.confidence,
+          {
+            linearV: this.handCurrentPayload.linearV,
+            angularOmega: this.handCurrentPayload.angularOmega,
+          }
+        );
+      }
+    } else if (this.handService.status.cameraActive && video) {
+      // Sync canvas backing size to live video dimensions to prevent distortion/black screen
+      if (
+        canvas &&
+        video.videoWidth > 0 &&
+        video.videoHeight > 0 &&
+        (canvas.width !== video.videoWidth || canvas.height !== video.videoHeight)
+      ) {
+        canvas.width = video.videoWidth;
+        canvas.height = video.videoHeight;
+      }
+
+      const det = this.handService.detectFrame(video, nowMs);
+      if (det.updated) {
+        if (det.landmarks && det.landmarks.length >= 21) {
+          this.handLastSeenMs = nowMs;
+          this.handLastLandmarks = det.landmarks;
+          const cls = classifyHandGesture(det.landmarks, true);
+          const stable = this.handDebouncer.push(cls.command, nowMs);
+          if (!this.handEstopLatched) {
+            this.emitHandCommand(stable, cls.command, cls.confidence, cls.indexAngleDeg, 'webcam');
+          }
+        } else {
+          this.handLastLandmarks = null;
+          if (!this.handEstopLatched && nowMs - this.handLastSeenMs > HAND_LOST_STOP_MS) {
+            this.handDebouncer.force('STOP', nowMs);
+            if (this.handCurrentPayload.command !== 'STOP') {
+              this.emitHandCommand('STOP', 'STOP', 0, 0, 'webcam');
+            }
+          }
+        }
+      } else if (
+        !this.handEstopLatched &&
+        this.handLastSeenMs > 0 &&
+        nowMs - this.handLastSeenMs > HAND_LOST_STOP_MS &&
+        this.handCurrentPayload.command !== 'STOP'
+      ) {
+        // Hard safety watchdog even if frame detection stalls
+        this.handLastLandmarks = null;
+        this.handDebouncer.force('STOP', nowMs);
+        this.emitHandCommand('STOP', 'STOP', 0, 0, 'webcam');
+      }
+
+      if (ctx && canvas) {
+        const w = canvas.width;
+        const h = canvas.height;
+        ctx.clearRect(0, 0, w, h);
+        // Always draw mirrored webcam frame first before skeleton landmarks
+        if (video.readyState >= 2 && video.videoWidth > 0) {
+          ctx.save();
+          ctx.translate(w, 0);
+          ctx.scale(-1, 1);
+          ctx.drawImage(video, 0, 0, w, h);
+          ctx.restore();
+        }
+        drawHandOverlay(
+          ctx,
+          w,
+          h,
+          this.handLastLandmarks,
+          this.handCurrentPayload.command,
+          this.handSkeletonVisible,
+          true,
+          this.handCurrentPayload.confidence,
+          {
+            linearV: this.handCurrentPayload.linearV,
+            angularOmega: this.handCurrentPayload.angularOmega,
+          }
+        );
+      }
+    } else if (ctx && canvas) {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+    }
+
+    if (nowMs - this.handLastUiSyncTs > 120) {
+      this.handLastUiSyncTs = nowMs;
+      this.syncHandGestureUI();
+    }
+  }
+
+  private syncHandGestureUI(): void {
+    const { cameraActive, simulatedMode, modelReady, modelError, cameraError, fps } =
+      this.handService.status;
+    const p = this.handCurrentPayload;
+    const meta = HAND_GESTURE_META[p.command];
+    const displayFps = simulatedMode ? this.handSimFps : fps;
+
+    const engineStatus = document.getElementById('hand-engine-status');
+    if (engineStatus) {
+      if (this.handEstopLatched) {
+        engineStatus.textContent = 'ĐANG KHÓA DỪNG KHẨN CẤP · Chọn cử chỉ hoặc Đặt lại';
+      } else if (this.handSafetyBlockedReason) {
+        engineStatus.textContent = this.handSafetyBlockedReason;
+      } else if (simulatedMode) {
+        engineStatus.textContent = 'Chế độ giả lập tay (6 tư thế · debounce 150ms)';
+      } else if (cameraActive) {
+        if (modelError) {
+          engineStatus.textContent = 'Camera đang bật · MediaPipe lỗi mạng';
+        } else if (modelReady) {
+          engineStatus.textContent = 'Camera đang bật · Nhận diện trực tiếp (mất tay >0,8s tự dừng)';
+        } else {
+          engineStatus.textContent = 'Camera đang bật · Đang tải mô hình MediaPipe Hands...';
+        }
+      } else if (cameraError) {
+        engineStatus.textContent = 'Không mở được webcam · Hãy cấp quyền camera';
+      } else {
+        engineStatus.textContent = 'Camera đang tắt · Bấm Bật Camera để bắt đầu';
+      }
+    }
+
+    const badge = document.getElementById('hand-gesture-badge');
+    if (badge) {
+      badge.className = `hand-gesture-badge ${p.command.toLowerCase()}`;
+      badge.textContent = `${meta.arrow} ${meta.labelVi}`;
+    }
+
+    // Top-of-camera overlay HUD (command name, FPS, camera status)
+    const hudCmd = document.getElementById('hand-cam-hud-cmd');
+    if (hudCmd) {
+      hudCmd.className = `hand-cam-pill cmd ${p.command.toLowerCase()}`;
+      hudCmd.textContent = `${meta.arrow} ${meta.labelVi}`;
+    }
+    const hudFps = document.getElementById('hand-cam-hud-fps');
+    if (hudFps) {
+      hudFps.textContent = `${displayFps} FPS`;
+    }
+    const hudState = document.getElementById('hand-cam-hud-state');
+    if (hudState) {
+      if (cameraActive) {
+        hudState.className = 'hand-cam-pill state on';
+        hudState.textContent = '● Đang bật';
+      } else if (simulatedMode) {
+        hudState.className = 'hand-cam-pill state sim';
+        hudState.textContent = '● Giả lập';
+      } else {
+        hudState.className = 'hand-cam-pill state off';
+        hudState.textContent = '● Đang tắt';
+      }
+    }
+
+    const notice = document.getElementById('hand-camera-notice');
+    if (notice) {
+      if (cameraActive || simulatedMode) {
+        if (cameraActive && modelError) {
+          notice.classList.remove('hidden');
+          notice.textContent = modelError;
+        } else {
+          notice.classList.add('hidden');
+        }
+      } else {
+        notice.classList.remove('hidden');
+        notice.textContent =
+          cameraError ||
+          'Bấm "Bật Camera" để mở trực tiếp webcam máy tính và vẽ khung xương 21 điểm MediaPipe Hands.';
+      }
+    }
+
+    const fpsEl = document.getElementById('hand-fps-val');
+    if (fpsEl) fpsEl.textContent = String(displayFps);
+    const confEl = document.getElementById('hand-conf-val');
+    if (confEl) confEl.textContent = `${Math.round(p.confidence * 100)}%`;
+    const wheelsEl = document.getElementById('hand-wheels-val');
+    if (wheelsEl) {
+      const wSign = p.angularOmega > 0 ? '+' : '';
+      wheelsEl.textContent = `${p.linearV.toFixed(2)} / ${wSign}${p.angularOmega.toFixed(2)}`;
+    }
+
+    const camBtn = document.getElementById('btn-hand-camera-toggle');
+    const dockCamBtn = document.getElementById('btn-dock-hand-cam');
+    if (camBtn) {
+      camBtn.setAttribute('aria-pressed', String(cameraActive));
+      camBtn.textContent = cameraActive ? 'Tắt Camera' : 'Bật Camera';
+      camBtn.classList.toggle('primary', !cameraActive);
+      camBtn.classList.toggle('active-run', cameraActive);
+    }
+    if (dockCamBtn) {
+      dockCamBtn.textContent = cameraActive ? 'Tắt Camera' : 'Bật Camera';
+      dockCamBtn.classList.toggle('active-run', cameraActive);
+    }
+
+    const simBtn = document.getElementById('btn-hand-sim-toggle');
+    const dockSimBtn = document.getElementById('btn-dock-hand-sim');
+    if (simBtn) {
+      simBtn.setAttribute('aria-pressed', String(simulatedMode));
+      simBtn.classList.toggle('primary', simulatedMode);
+      simBtn.textContent = simulatedMode ? 'Tắt giả lập' : 'Giả lập tay';
+    }
+    if (dockSimBtn) {
+      dockSimBtn.classList.toggle('primary', simulatedMode);
+      dockSimBtn.textContent = simulatedMode ? 'Tắt giả lập' : 'Giả lập tay';
+    }
+
+    document.getElementById('hand-sim-controls')?.classList.toggle('hidden', !simulatedMode);
+    document.querySelectorAll<HTMLButtonElement>('[data-sim-gesture]').forEach((btn) => {
+      btn.classList.toggle(
+        'active',
+        btn.getAttribute('data-sim-gesture') === this.handSimulatedGesture
+      );
+    });
+    document.querySelectorAll<HTMLButtonElement>('[data-priority-src]').forEach((btn) => {
+      btn.classList.toggle(
+        'active',
+        btn.getAttribute('data-priority-src') === this.controlPriority
+      );
+    });
+
+    const dockSummary = document.getElementById('hand-dock-summary');
+    if (dockSummary) {
+      const priorityLabel: Record<ControlSourcePriority, string> = {
+        manual: 'Thủ công (WASD)',
+        code: 'Code quỹ đạo',
+        apriltag: 'AprilTag (chuyển tab để chạy)',
+        hand: 'Cử chỉ tay',
+      };
+      dockSummary.textContent = `Ưu tiên: ${priorityLabel[this.controlPriority]} · Lệnh: ${meta.arrow} ${meta.labelVi} · Vị trí: X=${(this.pose.x * 0.1).toFixed(2)}m, Z=${(this.pose.z * 0.1).toFixed(2)}m`;
+    }
+  }
+
   private exposeDebugHook(): void {
     const w = window as unknown as Record<string, unknown>;
+    w.__jetbotHand = {
+      setCommandHook: (
+        fn: ((payload: HandGesturePayload) => HandGestureOverride | void) | null
+      ) => {
+        this.handOverrideHook = typeof fn === 'function' ? fn : null;
+      },
+      getState: () => ({
+        priority: this.controlPriority,
+        estopLatched: this.handEstopLatched,
+        status: { ...this.handService.status },
+        payload: { ...this.handCurrentPayload },
+        log: [...this.handCommandLog],
+      }),
+      triggerSimulatedGesture: (gesture: HandGestureCommand) =>
+        this.triggerSimulatedGesture(gesture),
+      setPriority: (src: ControlSourcePriority) => this.setControlPriority(src),
+      emergencyStop: () => this.triggerEmergencyStop(),
+    };
     w.__jetbotDebug = {
       getMode: () => this.mode,
       switchMode: (m: AppMode) => this.switchMode(m),
@@ -3697,6 +4438,94 @@ class JetBotWebApp {
           this.updateRobotTransform();
         }
       }
+      return;
+    }
+
+    if (this.mode === 'hand') {
+      if (this.handEstopLatched) {
+        this.pose.leftRpm = 0;
+        this.pose.rightRpm = 0;
+        this.pose.linearVelocity = 0;
+        this.pose.angularVelocity = 0;
+        this.updateRobotTransform();
+        return;
+      }
+
+      if (this.controlPriority === 'code') {
+        if (this.codeExecutor.running) {
+          this.pose = this.codeExecutor.step({
+            mode: 'simulator',
+            pose: this.pose,
+            dt,
+            simulatorObstacles: this.obstacles,
+            simulatorUnitsPerMeter: 3.5,
+          });
+        } else {
+          this.pose.leftRpm = 0;
+          this.pose.rightRpm = 0;
+          this.pose.linearVelocity = 0;
+          this.pose.angularVelocity = 0;
+        }
+      } else if (this.controlPriority === 'hand') {
+        let safeThrottle = this.handCurrentPayload.throttle;
+        this.handSafetyBlockedReason = null;
+
+        // Obstacle avoidance & red boundary line safety check in travel direction
+        if (Math.abs(safeThrottle) > 0.01) {
+          const dir = safeThrottle > 0 ? 1 : -1;
+          const fx = Math.sin(this.pose.heading) * dir;
+          const fz = Math.cos(this.pose.heading) * dir;
+          const safeLimit = ARENA_WALL_CENTER - ARENA_WALL_THICKNESS / 2 - 1.55;
+          const probeX = this.pose.x + fx * 0.9;
+          const probeZ = this.pose.z + fz * 0.9;
+
+          if (Math.abs(probeX) > safeLimit || Math.abs(probeZ) > safeLimit) {
+            safeThrottle = 0;
+            this.handSafetyBlockedReason = 'An toàn: Dừng trước vạch đỏ giới hạn';
+          } else {
+            for (const obs of this.obstacles) {
+              const rx = obs.x - this.pose.x;
+              const rz = obs.z - this.pose.z;
+              const along = rx * fx + rz * fz;
+              const lateral = Math.abs(rx * -fz + rz * fx);
+              const obsHalf = Math.max(obs.width, obs.depth) * 0.5;
+              if (along > 0 && along < obsHalf + 1.85 && lateral < obsHalf + 1.1) {
+                safeThrottle = 0;
+                this.handSafetyBlockedReason = 'An toàn: Dừng tránh vật cản phía trước/sau';
+                break;
+              }
+            }
+          }
+        }
+
+        const handDrive: DriveInput = {
+          throttle: safeThrottle,
+          steering: this.handCurrentPayload.steering,
+          speedMultiplier: 1.0,
+        };
+        const result = stepDifferentialDrive(
+          this.pose,
+          handDrive,
+          dt,
+          this.obstacles
+        );
+        this.pose = result.pose;
+      } else if (this.controlPriority === 'manual') {
+        const result = stepDifferentialDrive(
+          this.pose,
+          driveInput,
+          dt,
+          this.obstacles
+        );
+        this.pose = result.pose;
+      } else {
+        // 'apriltag' priority selected inside Mode 5: hold stationary safely
+        this.pose.leftRpm = 0;
+        this.pose.rightRpm = 0;
+        this.pose.linearVelocity = 0;
+        this.pose.angularVelocity = 0;
+      }
+      this.updateRobotTransform();
       return;
     }
 
@@ -3903,6 +4732,14 @@ class JetBotWebApp {
         if (this.frameCounter % 2 === 0) {
           this.renderAprilTagFpvAndOverlay();
           this.updateAprilTagHudDom();
+          this.syncCodeStatusDom();
+        }
+      } else if (this.mode === 'hand') {
+        this.updateHandGestureFrame(performance.now());
+        if (this.lidarScanEnabled && this.powerOn) {
+          this.performLidarScanAndDrawRadar();
+        }
+        if (this.frameCounter % 2 === 0) {
           this.syncCodeStatusDom();
         }
       }
